@@ -81,4 +81,3 @@ async def test_domestic_operation_fare_rename_warns():
 def test_invalid_mode_is_rejected(factory):
     with pytest.raises(KricInvalidParameterError):
         factory()
-
