@@ -31,9 +31,6 @@ DOMESTIC_SHIP_BASE_URL = "https://apis.data.go.kr/1613000/DmstcShipNvgInfo"
 COASTAL_SCHEDULE_BASE_URL = "https://apis.data.go.kr/B554035/oprt-schd-info-v2"
 PORT_CALL_BASE_URL = "https://apis.data.go.kr/B554035/port-call-info-v2"
 T = TypeVar("T")
-# 필수(require_fields) 밖에서 운항 판단에 쓰는 필드. 실응답 표본이 없어 미검증(경고만)이다.
-# 기항지 lat/lot은 원천이 생략할 수 있어(tests/test_port_calls.py::test_optional_fields_may_be_absent)
-# 검사하지 않는다.
 # transport가 쓰는 호출. 실응답 표본이 없어 모두 미검증(경고만)이다.
 # GetShipOpratInfoList: 식별·시각은 require_fields가 행마다 검사하고, 운임(charge)만 선택 필드다.
 _DOMESTIC_OPERATION_FIELDS = SourceFields(
@@ -51,6 +48,7 @@ _PORT_CALL_FIELDS = SourceFields(
     verified=False,
     known_keys=frozenset({"portcl_cd", "portcl_nm"}),
 )
+# 아래 연안 운항 선택 필드는 실응답 표본이 없어 미검증(경고만)이다.
 _COASTAL_SCHEDULE_FIELDS = SourceFields(
     {
         "departure_port_name": ("oport_nm",), "destination_port_code": ("dest_cd",),
