@@ -9,6 +9,7 @@ from typing import Iterator
 
 import httpx
 
+from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .exceptions import KricAuthError, KricInvalidParameterError, KricNetworkError, KricRateLimitError, KricServerError
 
 HUMETRO_TIMETABLE_URL = "https://data.humetro.busan.kr/homepage/default/stationtime/page/view.do?menu_no=10010103"
@@ -19,6 +20,9 @@ HUMETRO_PARSER_REVISION = "20261102-course-kric"
 # KRIC 공식 코드 파일과 공식 웹 역 선택지에서 역명이 정확히 일치하는 연장 5역.
 # 다른 코드의 선행 0이나 숫자 부분을 일반화해 변환하지 않는다.
 _KRIC_LINE1_WEB_CODES = {"195": "95", "196": "96", "197": "97", "198": "98", "199": "99"}
+# 표 구조·열 머리는 이미 정확히 검사한다. 출발 항목은 `course-mark-<n>` class span으로만 찾으므로 그 class가
+# 바뀌면 시간표가 조용히 비게 된다. 글자가 있는 시간 행 전부에서 course span이 없으면 형식 변경이다(미검증).
+_TIMETABLE_FIELDS = SourceFields({"departures": ("course_mark",)}, verified=False)
 
 
 class HumetroAuthError(KricAuthError):
@@ -121,9 +125,11 @@ def _one(nodes: list[_Node], description: str) -> _Node:
 
 
 def parse_humetro_timetable_page(raw: bytes, *, line_code: str, station_code: str,
-                                direction: str | None = None) -> HumetroTimetablePage:
+                                direction: str | None = None,
+                                schema_drift: SchemaDriftMode = "raise") -> HumetroTimetablePage:
     """선택된 코드와 표 열을 검증한다. 모든 요일을 반환하며 절대 날짜는 만들지 않는다."""
     _validate(line_code, station_code, direction)
+    schema_drift = validate_schema_drift_mode(schema_drift)
     if not raw or len(raw) > MAX_HTML_BYTES:
         raise HumetroSchemaError("HUmetro HTML size invalid")
     document = _Document()
@@ -172,6 +178,7 @@ def parse_humetro_timetable_page(raw: bytes, *, line_code: str, station_code: st
             if match and (label := _text(node)):
                 legends.setdefault(match[1], set()).add(label)
     items: list[HumetroTimetableEntry] = []
+    hour_rows: list[dict[str, bool]] = []
     previous = -1
     offset = 0
     for row in table.walk("tr"):
@@ -194,6 +201,11 @@ def parse_humetro_timetable_page(raw: bytes, *, line_code: str, station_code: st
         cells = [node for node in row.children if isinstance(node, _Node) and node.tag == "td"]
         if len(cells) != 3:
             raise HumetroSchemaError("HUmetro weekday cell count changed")
+        if any(_text(cell) for cell in cells):
+            hour_rows.append({"course_mark": True} if any(
+                re.fullmatch(r"course-mark-\d+", part)
+                for cell in cells for node in cell.walk("span") for part in node.attrs.get("class", "").split()
+            ) else {})
         for day, cell in zip(("8", "7", "9"), cells):
             for node in cell.walk("span"):
                 courses = [match[1] for part in node.attrs.get("class", "").split()
@@ -220,6 +232,7 @@ def parse_humetro_timetable_page(raw: bytes, *, line_code: str, station_code: st
                     matching_codes[0] if len(matching_codes) == 1 else None, chosen))
                 if len(items) > 10_000:
                     raise HumetroSchemaError("HUmetro timetable exceeds row limit")
+    check_schema_drift(hour_rows, _TIMETABLE_FIELDS, endpoint="HUmetro stationtime view.do", mode=schema_drift)
     return HumetroTimetablePage(line_code, station_code, station_name, chosen, tuple(sorted(available)), tuple(items), sha256(raw).hexdigest(), source_station_code=station_code)
 
 
@@ -231,7 +244,9 @@ def _validate(line: str, station: str, direction: str | None) -> None:
 class HumetroClient:
     """인증키 없는 공식 조회 form만 호출한다. 평가·회원 form이나 KRIC API는 호출하지 않는다."""
 
-    def __init__(self, *, timeout: float = 30, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(self, *, timeout: float = 30, client: httpx.AsyncClient | None = None,
+                 schema_drift: SchemaDriftMode = "raise") -> None:
+        self.schema_drift = validate_schema_drift_mode(schema_drift)
         if timeout <= 0:
             raise KricInvalidParameterError("timeout must be positive")
         self._client = client or httpx.AsyncClient(timeout=timeout)
@@ -286,4 +301,5 @@ class HumetroClient:
                         raise HumetroSchemaError("HUmetro response exceeds size limit")
         except httpx.HTTPError as error:
             raise KricNetworkError("HUmetro request failed") from error
-        return parse_humetro_timetable_page(bytes(content), line_code=line_code, station_code=station_code, direction=direction)
+        return parse_humetro_timetable_page(bytes(content), line_code=line_code, station_code=station_code,
+                                            direction=direction, schema_drift=self.schema_drift)
