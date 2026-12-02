@@ -285,7 +285,7 @@ class HumetroClient:
         if direction is not None:
             data["updown"] = direction
         try:
-            async with self._client.stream("POST", HUMETRO_TIMETABLE_URL, data=data) as response:
+            async with self._client.stream("POST", HUMETRO_TIMETABLE_URL, data=data, follow_redirects=False) as response:
                 if response.status_code in {401, 403}:
                     raise HumetroAuthError("HUmetro access denied")
                 if response.status_code == 429:
