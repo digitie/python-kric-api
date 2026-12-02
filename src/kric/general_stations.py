@@ -94,7 +94,13 @@ def parse_kric_directory_page(html: str, *, kind: DirectoryKind, page: int) -> K
     parser = _DirectoryParser(); parser.feed(html)
     found = re.findall(r"총\s*([\d,]+)\s*건\s*\(현재\s*(\d+)\s*페이지\s*/\s*(\d+)\s*페이지\)", " ".join(parser.text))
     if len(found) != 1: raise KricServerError("KRIC directory count receipt is missing")
-    total, actual, pages = (int(v.replace(",", "")) for v in found[0])
+    raw_total, raw_page, raw_pages = found[0]
+    if not re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+", raw_total):
+        raise KricServerError("KRIC directory count receipt is invalid")
+    try:
+        total, actual, pages = int(raw_total.replace(",", "")), int(raw_page), int(raw_pages)
+    except ValueError:
+        raise KricServerError("KRIC directory count receipt is invalid") from None
     if not 0 < total <= 10000 or actual != page or pages != math.ceil(total / 10) or page > pages:
         raise KricServerError("KRIC directory page/count receipt is inconsistent")
     if len(parser.rows) != min(10, total - (page - 1) * 10):
