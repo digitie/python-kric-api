@@ -25,6 +25,10 @@ class KricServerError(KricError):
     """KRIC 오류 응답 또는 문서화되지 않은 응답 구조."""
 
 
+class KricNoDataError(KricServerError):
+    """KRIC가 resultCode 03으로 해당 조회의 데이터 부재를 명시한 경우."""
+
+
 class KricSchemaDriftError(KricServerError):
     """원천 형식이 바뀌어 모델 필드가 읽는 키(XLSX·CSV는 헤더)가 응답 전체에서 사라진 경우.
 
