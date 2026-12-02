@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from math import isfinite
 from typing import Any, TypeVar
 
-from .exceptions import KricServerError
+from .exceptions import KricSchemaDriftError, KricServerError
 from .models import (
     ServiceDayCode,
     StationFacility,
@@ -62,6 +62,43 @@ def require_fields(raw: Mapping[str, str | None], record_name: str, *fields: str
     missing = [field for field in fields if raw.get(field) is None]
     if missing:
         raise KricServerError(f"KRIC {record_name} is missing required fields: {', '.join(missing)}")
+
+
+SourceFields = Mapping[str, tuple[str, ...]]
+_MAX_UNEXPECTED_KEYS = 10
+
+
+def check_schema_drift(
+    rows: Sequence[Mapping[str, Any]] | Iterable[str],
+    fields: SourceFields,
+    *,
+    endpoint: str,
+    known_keys: Iterable[str] = (),
+) -> None:
+    """원천 형식 변경을 조용히 None으로 넘기지 않는다.
+
+    `rows`는 응답 행(JSON 객체) 목록 또는 XLSX·CSV 헤더 목록이다. 행이 하나 이상일 때
+    `fields`의 어떤 모델 필드도 그 원천 키가 모든 행에서 없으면 `KricSchemaDriftError`를 낸다.
+    키가 있고 값이 빈 것은 정상 결측이고, 일부 행에만 없는 것은 희소 필드로 본다.
+    """
+    present: set[str] = set()
+    count = 0
+    for row in rows:
+        count += 1
+        if isinstance(row, Mapping):
+            present.update(str(key) for key in row)
+        else:
+            present.add(str(row))
+    if not count:
+        return
+    missing = {
+        name: keys for name, keys in fields.items() if not any(key in present for key in keys)
+    }
+    if not missing:
+        return
+    known = set(known_keys).union(*fields.values())
+    unexpected = tuple(sorted(present - known))[:_MAX_UNEXPECTED_KEYS]
+    raise KricSchemaDriftError(endpoint, missing, unexpected)
 
 
 def extract_items(payload: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
@@ -169,8 +206,32 @@ def parse_station_facility(row: Mapping[str, Any]) -> StationFacility:
     )
 
 
+# 원천이 매 행에 키를 싣는 선택 필드. 식별 필드는 require_fields가 이미 행마다 검사한다.
+# 근거: tests/test_live_envelope.py의 2026-09-27 실제 응답 행.
+STATION_INFO_FIELDS: SourceFields = {"latitude": ("stinLocLat",), "longitude": ("stinLocLon",)}
+SUBWAY_ROUTE_FIELDS: SourceFields = {"station_name": ("stinNm",)}
+STATION_TIMETABLE_FIELDS: SourceFields = {
+    "arrival_time": ("arvTm",), "departure_time": ("dptTm",),
+    "origin_station_code": ("orgStinCd",), "terminal_station_code": ("tmnStinCd",),
+}
+SUBWAY_TIMETABLE_FIELDS: SourceFields = {"arrival_time": ("arvTm",), "departure_time": ("dptTm",)}
+# 처음 보는 키 보고에서 빼는, 파서가 읽는 나머지 키.
+_KNOWN_KEYS = frozenset({
+    "railOprIsttCd", "lnCd", "stinCd", "stinNm", "lonmAdr", "roadNmAdr", "mapCordX", "mapCordY",
+    "strkZone", "stinNmEng", "stinNmRom", "stinNmJpn", "stinNmSimpcina", "stinNmTradcina",
+    "mreaWideCd", "routCd", "routNm", "stinConsOrdr", "dayCd", "dayNm", "trnNo",
+})
+
+
 def parse_many(
-    payload: Mapping[str, Any], parser: Callable[[Mapping[str, Any]], T]
+    payload: Mapping[str, Any],
+    parser: Callable[[Mapping[str, Any]], T],
+    *,
+    fields: SourceFields | None = None,
+    endpoint: str = "KRIC",
 ) -> tuple[T, ...]:
-    """공통 envelope 추출 후 항목별 parser를 적용한다."""
-    return tuple(parser(row) for row in extract_items(payload))
+    """공통 envelope 추출 후 형식 변경을 검사하고 항목별 parser를 적용한다."""
+    rows = extract_items(payload)
+    if fields:
+        check_schema_drift(rows, fields, endpoint=endpoint, known_keys=_KNOWN_KEYS)
+    return tuple(parser(row) for row in rows)

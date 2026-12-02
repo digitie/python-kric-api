@@ -70,6 +70,16 @@ asyncio.run(main())
 - `get_subway_timetable()` → `trainUseInfo/subwayTimetable`
 - `get_station_facilities()` → `convenientInfo/stationCnvFacl`
 
+### 형식 변경 감지
+
+원천이 필드·열 이름을 바꾸면 옛 이름만 읽는 파서는 오류 없이 `None`을 채운다. 그래서 응답 행이 1개 이상일 때
+모델이 읽는 선택 필드(예: 역 위경도 `stinLocLat`/`stinLocLon`, 시간표 `arvTm`/`dptTm`, dataset 1294 XLSX의
+`역 위치(경도)`·편의시설 열, 항만가이드라인 CSV의 `선수방위` 등, 코레일 역 좌표·노선 코드, KOMSA 운항 상태)의
+키(XLSX·CSV는 헤더)가 **모든 행에서 없으면** `KricSchemaDriftError`(`KricServerError` 하위)를 낸다.
+키가 있고 값이 빈 것, 일부 행에만 없는 것, 새 키가 추가된 것은 실패가 아니다. 예외의 `endpoint`·`missing_fields`·
+`unexpected_keys`(처음 보는 키 최대 10개)로 바뀐 내용을 알 수 있고 값은 담지 않는다. 식별 필드는 기존처럼
+`require_fields`가 행마다 검사한다. 원천이 생략할 수 있는 기항지 `lat`/`lot`, 코레일 안내 `addr`/`tel`은 검사하지 않는다.
+
 ## 공공데이터포털 여객선 API
 
 국내선박운항정보와 연안여객선 운항 스케줄은 KRIC와 다른 제공자이므로

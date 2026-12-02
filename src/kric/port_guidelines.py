@@ -12,7 +12,7 @@ import httpx
 
 from .exceptions import KricInvalidParameterError, KricNetworkError, KricRateLimitError, KricServerError
 from .models import PortGuidelineLocation
-from .parse import as_raw_mapping, float_or_none, require_fields
+from .parse import SourceFields, as_raw_mapping, check_schema_drift, float_or_none, require_fields
 from .storage import RustfsObjectStore, StoredObject
 
 PORT_GUIDELINE_LOCATION_URL = (
@@ -22,6 +22,11 @@ PORT_GUIDELINE_LOCATION_URL = (
 PORT_GUIDELINE_SOURCE_ID = "15121268"
 DEFAULT_MAX_PORT_GUIDELINE_BYTES = 2 * 1024 * 1024
 _REQUIRED_HEADERS = ("항구 명", "위도", "경도")
+# 필수 밖에서 모델이 읽는 열. 2020-07-31 등록 원본 헤더(tests/test_port_guidelines.py) 기준.
+_SOURCE_FIELDS: SourceFields = {
+    "table_kind": ("테이블 구분",), "row_kind": ("행 구분",), "position_order": ("위치 순서",),
+    "heading": ("선수방위",), "registered_at": ("등록 일시",),
+}
 
 
 class PortGuidelineFileClient:
@@ -108,6 +113,8 @@ def parse_port_guideline_locations(content: bytes) -> tuple[PortGuidelineLocatio
     missing = [header for header in _REQUIRED_HEADERS if header not in headers]
     if missing:
         raise KricServerError("port guideline CSV is missing required headers: " + ", ".join(missing))
+    check_schema_drift(headers, _SOURCE_FIELDS, endpoint=f"data.go.kr dataset {PORT_GUIDELINE_SOURCE_ID} CSV",
+                       known_keys=(*_REQUIRED_HEADERS, "등록자ID"))
     locations: list[PortGuidelineLocation] = []
     for raw_row in reader:
         raw = as_raw_mapping({str(key).strip(): value for key, value in raw_row.items() if key is not None})

@@ -25,5 +25,28 @@ class KricServerError(KricError):
     """KRIC 오류 응답 또는 문서화되지 않은 응답 구조."""
 
 
+class KricSchemaDriftError(KricServerError):
+    """원천 형식이 바뀌어 모델 필드가 읽는 키(XLSX·CSV는 헤더)가 응답 전체에서 사라진 경우.
+
+    `endpoint`는 원천 operation·파일, `missing_fields`는 사라진 모델 필드 → 원천 키 목록,
+    `unexpected_keys`는 응답에서 처음 보는 키 일부다. 값은 담지 않는다.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        missing_fields: dict[str, tuple[str, ...]],
+        unexpected_keys: tuple[str, ...] = (),
+    ) -> None:
+        missing = "; ".join(f"{name}({'|'.join(keys)})" for name, keys in missing_fields.items())
+        message = f"{endpoint}: source fields disappeared — {missing}"
+        if unexpected_keys:
+            message += f" / unexpected keys: {', '.join(unexpected_keys)}"
+        super().__init__(message)
+        self.endpoint = endpoint
+        self.missing_fields = missing_fields
+        self.unexpected_keys = unexpected_keys
+
+
 class KricStorageConfigurationError(KricError):
     """RustFS/S3 endpoint, bucket 또는 저장소 수명주기 설정이 올바르지 않은 경우."""

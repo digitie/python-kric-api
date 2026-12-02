@@ -12,6 +12,7 @@ from typing import Any, Literal
 import httpx
 
 from .exceptions import KricAuthError, KricInvalidParameterError, KricNetworkError, KricRateLimitError, KricServerError
+from .parse import check_schema_drift
 
 GuideKind = Literal["ktx", "main"]
 _STATIONS = "https://www.korail.com/public/st_info/station_data.json"
@@ -87,7 +88,11 @@ def parse_korail_public_stations(payload: Mapping[str, Any]) -> tuple[KorailPubl
     seen = set()
     lon: float | None
     lat: float | None
-    for row in _list(root.get("stn"), "stns.stn"):
+    rows = _list(root.get("stn"), "stns.stn")
+    # 좌표 키가 모든 역에서 사라지면 좌표가 조용히 None이 된다. 개별 역의 누락·비정상 값은 정상 결측이다.
+    check_schema_drift(rows, {"longitude": ("longitude",), "latitude": ("latitude",)},
+                       endpoint="KORAIL station_data.json", known_keys=("stn_cd", "stn_nm"))
+    for row in rows:
         code = _text(row.get("stn_cd"), "stn_cd", required=True)
         name = _text(row.get("stn_nm"), "stn_nm", required=True)
         assert code and name
@@ -117,7 +122,12 @@ def parse_korail_guide_page(payload: Mapping[str, Any], *, kind: GuideKind, page
         assert code and name
         lines.append(KorailGuideCategory(code, name, kind))
     stations = []
-    for row in _list(payload.get("resultList"), "resultList"):
+    rows = _list(payload.get("resultList"), "resultList")
+    # addr·tel은 일부 페이지 표본에 없어 검사하지 않는다. 노선 코드 키가 사라지면 분류가 빈 값이 된다.
+    line_key = "ktxLine" if kind == "ktx" else "mainLine"
+    check_schema_drift(rows, {"category_codes": (line_key,)}, endpoint=f"KORAIL userStation.do {kind}",
+                       known_keys=("stationSeq", "title", "addr", "tel", "ktxLine", "mainLine"))
+    for row in rows:
         raw_sequence = row.get("stationSeq")
         if _integer(raw_sequence, "stationSeq") < 1:
             raise KricServerError("KORAIL stationSeq must be positive")

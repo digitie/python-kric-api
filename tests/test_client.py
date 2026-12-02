@@ -23,7 +23,7 @@ from kric import (
     parse_station_code_xlsx,
     parse_xlsx_table,
 )
-from kric.files import FILE_DOWNLOAD_URL, STATION_CODE_FILE_URL
+from kric.files import _STATION_INFO_SOURCE_FIELDS, FILE_DOWNLOAD_URL, STATION_CODE_FILE_URL
 from kric.parse import (
     extract_items,
     float_or_none,
@@ -204,21 +204,28 @@ async def test_client_rejects_blank_or_unsafe_requests_before_network():
         KricClient("test-key", timeout=0)
 
 
+_BASE_HEADERS = [
+    "철도운영기관명", "운영노선", "역 종류", "역 번호", "역명(한글)", "역명(영어)",
+    "역 위치(경도)", "역 위치(위도)", "역 주소(도로명 주소)", "데이터 기준일자",
+]
+_SOURCE_HEADERS = [header for (header,) in _STATION_INFO_SOURCE_FIELDS.values()]
+
+
 def _station_info_workbook_bytes() -> bytes:
     workbook = Workbook()
     sheet = workbook.active
-    sheet.append([
-        "철도운영기관명", "운영노선", "역 종류", "역 번호", "역명(한글)", "역명(영어)",
-        "역 위치(경도)", "역 위치(위도)", "역 주소(도로명 주소)", "데이터 기준일자", "추가 열",
-    ])
+    # 실제 원본의 나머지 typed 열(빈 값)을 "추가 열" 앞에 둔다. 헤더가 없으면 형식 변경이다.
+    extra = [header for header in _SOURCE_HEADERS if header not in _BASE_HEADERS]
+    sheet.append([*_BASE_HEADERS, *extra, "추가 열"])
     sheet.append([
         "서울교통공사", "1호선", "일반역", "0150", "서울역", "Seoul", 126.970606, 37.554648,
-        "서울특별시 용산구", "2026-07-01", "원문 보존",
+        "서울특별시 용산구", "2026-07-01", *([None] * len(extra)), "원문 보존",
     ])
     sheet.cell(2, 4).value = 150
     sheet.cell(2, 4).number_format = "0000"
     sheet.append([
-        "한국철도공사", "경의중앙선", "일반역", 110, "가상역", None, None, None, None, None, None,
+        "한국철도공사", "경의중앙선", "일반역", 110, "가상역", None, None, None, None, None,
+        *([None] * len(extra)), None,
     ])
     sheet.cell(3, 4).number_format = "\\I000"
     output = BytesIO()
@@ -315,16 +322,18 @@ def test_only_verified_maglev_rows_correct_swapped_axes(number, name, longitude,
     # 실제 XLSX 숫자 셀 → 문자열 원문 → typed 모델 경로에서도 같은 계약을 지킨다.
     workbook = Workbook()
     sheet = workbook.active
-    sheet.append(list(row))
-    sheet.append(["인천공항", "자기부상", int(number), name, longitude, latitude])
-    sheet.append(["인천공항", "자기부상", int(number), name, latitude, longitude])
+    extra = [header for header in _SOURCE_HEADERS if header not in row]
+    sheet.append([*row, *extra])
+    sheet.append(["인천공항", "자기부상", int(number), name, longitude, latitude, *([None] * len(extra))])
+    sheet.append(["인천공항", "자기부상", int(number), name, latitude, longitude, *([None] * len(extra))])
     output = BytesIO()
     workbook.save(output)
     swapped, already_correct = parse_nationwide_station_info_xlsx(output.getvalue())
+    blank = dict.fromkeys(extra)
     assert (swapped.longitude, swapped.latitude) == (latitude, longitude)
-    assert dict(swapped.raw) == row
+    assert dict(swapped.raw) == {**row, **blank}
     assert (already_correct.longitude, already_correct.latitude) == (latitude, longitude)
-    assert dict(already_correct.raw) == corrected
+    assert dict(already_correct.raw) == {**corrected, **blank}
 
 
 @respx.mock

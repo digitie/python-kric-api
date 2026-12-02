@@ -24,12 +24,19 @@ from .models import (
     FerryTerminal,
     PortCall,
 )
-from .parse import as_raw_mapping, require_fields
+from .parse import SourceFields, as_raw_mapping, check_schema_drift, require_fields
 
 DOMESTIC_SHIP_BASE_URL = "https://apis.data.go.kr/1613000/DmstcShipNvgInfo"
 COASTAL_SCHEDULE_BASE_URL = "https://apis.data.go.kr/B554035/oprt-schd-info-v2"
 PORT_CALL_BASE_URL = "https://apis.data.go.kr/B554035/port-call-info-v2"
 T = TypeVar("T")
+# 필수(require_fields) 밖에서 운항 판단에 쓰는 필드. 기항지 lat/lot은 원천이 생략할 수 있어
+# (tests/test_port_calls.py::test_optional_fields_may_be_absent) 검사하지 않는다.
+_COASTAL_SCHEDULE_FIELDS: SourceFields = {
+    "departure_port_name": ("oport_nm",), "destination_port_code": ("dest_cd",),
+    "destination_port_name": ("dest_nm",), "operation_status_code": ("nvg_stts_cd",),
+    "operation_status_name": ("nvg_stts_nm",),
+}
 
 
 class DataGoKrMaritimeClient:
@@ -156,7 +163,9 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             COASTAL_SCHEDULE_BASE_URL, "get-oprt-schd-info-v2", params, response_type="dataType"
         )
-        return tuple(_parse_coastal_schedule(row) for row in _extract_items_or_empty(payload))
+        rows = _extract_items_or_empty(payload)
+        check_schema_drift(rows, _COASTAL_SCHEDULE_FIELDS, endpoint="KOMSA get-oprt-schd-info-v2")
+        return tuple(_parse_coastal_schedule(row) for row in rows)
 
     async def get_port_calls(self, *, name: str, province: str) -> tuple[PortCall, ...]:
         """이름·시도로 기항지를 조회한다. 잘린 응답은 유일한 결과로 오인하지 않는다.

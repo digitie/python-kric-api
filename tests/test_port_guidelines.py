@@ -41,7 +41,10 @@ def test_port_guideline_parser_rejects_missing_or_invalid_coordinates() -> None:
     with pytest.raises(KricServerError, match="required headers"):
         parse_port_guideline_locations("항구 명,위도\r\n인천,37.1\r\n".encode("cp949"))
     with pytest.raises(KricServerError, match="invalid WGS84"):
-        parse_port_guideline_locations("항구 명,위도,경도\r\n인천,91,126\r\n".encode("cp949"))
+        parse_port_guideline_locations(
+            "테이블 구분,행 구분,위치 순서,항구 명,위도,경도,선수방위,등록 일시\r\n"
+            "103,3,2,인천,91,126,23,2020-07-31 11:19\r\n".encode("cp949")
+        )
 
 
 @respx.mock
