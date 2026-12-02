@@ -34,6 +34,7 @@ def test_page_receipt_order_and_identifier_zeroes():
 
 @pytest.mark.parametrize("change", [
     lambda s: s.replace('총 <strong>12</strong>건', '목록'),
+    lambda s: s.replace('총 <strong>12</strong>건', '총 <strong>,</strong>건'),
     lambda s: s.replace('현재 1 페이지', '현재 2 페이지'),
     lambda s: s.replace('/ 2 페이지', '/ 3 페이지'),
     lambda s: s.replace('>12</td>', '>11</td>'),
