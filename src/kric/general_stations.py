@@ -108,11 +108,14 @@ def parse_kric_directory_page(html: str, *, kind: DirectoryKind, page: int) -> K
             raise KricServerError("KRIC directory order/name/kind is inconsistent")
         sequence = None
         if link:
-            url = urlsplit(link)
+            try:
+                url = urlsplit(link)
+                values = parse_qs(url.query, keep_blank_values=True).get("stationSeq", [])
+            except ValueError:
+                raise KricServerError("KRIC directory detail link is malformed") from None
             if (url.scheme != "https" or url.hostname != "www.korail.com"
                     or url.path != "/ticket/train/stationGuide/station/view"):
                 raise KricServerError("KRIC directory detail link is outside the official contract")
-            values = parse_qs(url.query).get("stationSeq", [])
             if len(values) != 1 or not values[0].isascii() or not values[0].isdigit() or len(values[0]) > 40:
                 raise KricServerError("KRIC directory detail identifier is invalid")
             sequence = values[0]
