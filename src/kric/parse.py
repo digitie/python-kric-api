@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from math import isfinite
 from typing import Any, TypeVar
 
+from ._drift import SchemaDriftMode, SourceFields, check_schema_drift
 from .exceptions import KricServerError
 from .models import (
     ServiceDayCode,
@@ -169,8 +170,45 @@ def parse_station_facility(row: Mapping[str, Any]) -> StationFacility:
     )
 
 
+# 원천이 매 행에 키를 싣는 선택 필드. 식별 필드는 require_fields가 이미 행마다 검사한다.
+# 근거는 endpoint마다 실응답 1행(tests/test_live_envelope.py, 2026-09-27)뿐이라 모두 미검증(경고만)이다.
+# 파서가 읽는 나머지 키는 처음 보는 키 보고에서 뺀다.
+_KNOWN_KEYS = frozenset({
+    "railOprIsttCd", "lnCd", "stinCd", "stinNm", "lonmAdr", "roadNmAdr", "mapCordX", "mapCordY",
+    "strkZone", "stinNmEng", "stinNmRom", "stinNmJpn", "stinNmSimpcina", "stinNmTradcina",
+    "mreaWideCd", "routCd", "routNm", "stinConsOrdr", "dayCd", "dayNm", "trnNo",
+    "arvTm", "dptTm", "orgStinCd", "tmnStinCd", "stinLocLat", "stinLocLon",
+})
+STATION_INFO_FIELDS = SourceFields(
+    {"latitude": ("stinLocLat",), "longitude": ("stinLocLon",)},
+    verified=False, known_keys=_KNOWN_KEYS,
+)
+SUBWAY_ROUTE_FIELDS = SourceFields(
+    {"station_name": ("stinNm",)}, verified=False, known_keys=_KNOWN_KEYS,
+)
+STATION_TIMETABLE_FIELDS = SourceFields(
+    {
+        "arrival_time": ("arvTm",), "departure_time": ("dptTm",),
+        "origin_station_code": ("orgStinCd",), "terminal_station_code": ("tmnStinCd",),
+    },
+    verified=False, known_keys=_KNOWN_KEYS,
+)
+SUBWAY_TIMETABLE_FIELDS = SourceFields(
+    {"arrival_time": ("arvTm",), "departure_time": ("dptTm",)},
+    verified=False, known_keys=_KNOWN_KEYS,
+)
+
+
 def parse_many(
-    payload: Mapping[str, Any], parser: Callable[[Mapping[str, Any]], T]
+    payload: Mapping[str, Any],
+    parser: Callable[[Mapping[str, Any]], T],
+    *,
+    fields: SourceFields | None = None,
+    endpoint: str = "KRIC",
+    schema_drift: SchemaDriftMode = "raise",
 ) -> tuple[T, ...]:
-    """공통 envelope 추출 후 항목별 parser를 적용한다."""
-    return tuple(parser(row) for row in extract_items(payload))
+    """공통 envelope 추출 후 형식 변경을 검사하고 항목별 parser를 적용한다."""
+    rows = extract_items(payload)
+    if fields is not None:
+        check_schema_drift(rows, fields, endpoint=endpoint, mode=schema_drift)
+    return tuple(parser(row) for row in rows)
