@@ -166,6 +166,21 @@ async def test_client_posts_only_public_query_fields_and_does_not_own_injected_c
 
 
 @pytest.mark.asyncio
+async def test_injected_client_cannot_follow_timetable_redirect():
+    requests = []
+
+    def send(request):
+        requests.append(str(request.url))
+        return httpx.Response(307, headers={"Location": "https://example.invalid/timetable"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send), follow_redirects=True) as http:
+        with pytest.raises(HumetroSchemaError, match="HTTP 307"):
+            await HumetroClient(client=http).get_station_page(line_code="1", station_code="100")
+
+    assert requests == [HUMETRO_TIMETABLE_URL]
+
+
+@pytest.mark.asyncio
 async def test_auto_direction_and_owned_client_lifecycle():
     client=HumetroClient();await client.aclose()
     assert client._client.is_closed
