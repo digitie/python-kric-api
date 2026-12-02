@@ -24,12 +24,30 @@ from .models import (
     FerryTerminal,
     PortCall,
 )
+from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .parse import as_raw_mapping, require_fields
 
 DOMESTIC_SHIP_BASE_URL = "https://apis.data.go.kr/1613000/DmstcShipNvgInfo"
 COASTAL_SCHEDULE_BASE_URL = "https://apis.data.go.kr/B554035/oprt-schd-info-v2"
 PORT_CALL_BASE_URL = "https://apis.data.go.kr/B554035/port-call-info-v2"
 T = TypeVar("T")
+# 필수(require_fields) 밖에서 운항 판단에 쓰는 필드. 실응답 표본이 없어 미검증(경고만)이다.
+# 기항지 lat/lot은 원천이 생략할 수 있어(tests/test_port_calls.py::test_optional_fields_may_be_absent)
+# 검사하지 않는다.
+_COASTAL_SCHEDULE_FIELDS = SourceFields(
+    {
+        "departure_port_name": ("oport_nm",), "destination_port_code": ("dest_cd",),
+        "destination_port_name": ("dest_nm",), "operation_status_code": ("nvg_stts_cd",),
+        "operation_status_name": ("nvg_stts_nm",),
+    },
+    verified=False,
+    known_keys=frozenset({
+        "rlvt_ymd", "sail_tm", "psnshp_cd", "psnshp_nm", "oport_cd", "lcns_seawy_cd", "lcns_seawy_nm",
+        "nvg_seawy_cd", "nvg_seawy_nm", "nvg_drc_cd", "nvg_drc_nm", "nvg_se_cd", "nvg_se_nm",
+        "cntrl_rsn_cd", "cntrl_rsn_nm", "nnavi_rsn_cd", "nnavi_rsn_nm", "vsl_no", "cnls_etc_rsn",
+        "seawy_se_cd", "seawy_se_nm",
+    }),
+)
 
 
 class DataGoKrMaritimeClient:
@@ -48,7 +66,9 @@ class DataGoKrMaritimeClient:
         *,
         timeout: float = 30.0,
         client: httpx.AsyncClient | None = None,
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
+        self.schema_drift = validate_schema_drift_mode(schema_drift)
         self.service_key = _required_text(service_key, "service_key")
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
             raise KricInvalidParameterError("timeout must be a positive finite number")
@@ -156,7 +176,10 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             COASTAL_SCHEDULE_BASE_URL, "get-oprt-schd-info-v2", params, response_type="dataType"
         )
-        return tuple(_parse_coastal_schedule(row) for row in _extract_items_or_empty(payload))
+        rows = _extract_items_or_empty(payload)
+        check_schema_drift(rows, _COASTAL_SCHEDULE_FIELDS, endpoint="KOMSA get-oprt-schd-info-v2",
+                           mode=self.schema_drift)
+        return tuple(_parse_coastal_schedule(row) for row in rows)
 
     async def get_port_calls(self, *, name: str, province: str) -> tuple[PortCall, ...]:
         """이름·시도로 기항지를 조회한다. 잘린 응답은 유일한 결과로 오인하지 않는다.

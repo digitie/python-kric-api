@@ -12,6 +12,21 @@ from typing import Any, Literal
 import httpx
 
 from .exceptions import KricAuthError, KricInvalidParameterError, KricNetworkError, KricRateLimitError, KricServerError
+from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
+
+# 2026-12-02 실조회: station_data.json 281역 전부 longitude·latitude 보유, 안내 1쪽 10역 전부
+# mainLine·ktxLine 보유(검증). addr·tel은 일부 시험 페이지 표본에 없어 검사하지 않는다.
+_STATION_FIELDS = SourceFields(
+    {"longitude": ("longitude",), "latitude": ("latitude",)},
+    known_keys=frozenset({
+        "stn_cd", "stn_nm", "area", "group", "major", "stop", "popupEndDt", "popupLinkTitle",
+        "popupLinkUrl", "popupMessage", "popupStDt", "popupType",
+    }),
+)
+_GUIDE_KNOWN = frozenset({
+    "stationSeq", "title", "addr", "tel", "ktxLine", "mainLine", "lineNum", "orderNum", "regDate",
+    "rnum", "totcnt", "writer",
+})
 
 GuideKind = Literal["ktx", "main"]
 _STATIONS = "https://www.korail.com/public/st_info/station_data.json"
@@ -79,7 +94,9 @@ def _integer(value: Any, field: str) -> int:
     return int(value)
 
 
-def parse_korail_public_stations(payload: Mapping[str, Any]) -> tuple[KorailPublicStation, ...]:
+def parse_korail_public_stations(
+    payload: Mapping[str, Any], *, schema_drift: SchemaDriftMode = "raise"
+) -> tuple[KorailPublicStation, ...]:
     root = payload.get("stns")
     if not isinstance(root, Mapping):
         raise KricServerError("KORAIL station root is missing")
@@ -87,7 +104,11 @@ def parse_korail_public_stations(payload: Mapping[str, Any]) -> tuple[KorailPubl
     seen = set()
     lon: float | None
     lat: float | None
-    for row in _list(root.get("stn"), "stns.stn"):
+    rows = _list(root.get("stn"), "stns.stn")
+    # 좌표 키가 모든 역에서 사라지면 좌표가 조용히 None이 된다. 개별 역의 누락·비정상 값은 정상 결측이다.
+    check_schema_drift(rows, _STATION_FIELDS, endpoint="KORAIL station_data.json",
+                       mode=validate_schema_drift_mode(schema_drift))
+    for row in rows:
         code = _text(row.get("stn_cd"), "stn_cd", required=True)
         name = _text(row.get("stn_nm"), "stn_nm", required=True)
         assert code and name
@@ -106,7 +127,9 @@ def parse_korail_public_stations(payload: Mapping[str, Any]) -> tuple[KorailPubl
     return tuple(result)
 
 
-def parse_korail_guide_page(payload: Mapping[str, Any], *, kind: GuideKind, page: int) -> KorailGuidePage:
+def parse_korail_guide_page(
+    payload: Mapping[str, Any], *, kind: GuideKind, page: int, schema_drift: SchemaDriftMode = "raise"
+) -> KorailGuidePage:
     if payload.get("strResult") != "SUCC":
         raise KricServerError("KORAIL station guide did not report success")
     total = _integer(payload.get("totcnt"), "totcnt")
@@ -117,7 +140,12 @@ def parse_korail_guide_page(payload: Mapping[str, Any], *, kind: GuideKind, page
         assert code and name
         lines.append(KorailGuideCategory(code, name, kind))
     stations = []
-    for row in _list(payload.get("resultList"), "resultList"):
+    rows = _list(payload.get("resultList"), "resultList")
+    # addr·tel은 일부 페이지 표본에 없어 검사하지 않는다. 노선 코드 키가 사라지면 분류가 빈 값이 된다.
+    line_key = "ktxLine" if kind == "ktx" else "mainLine"
+    check_schema_drift(rows, SourceFields({"category_codes": (line_key,)}, known_keys=_GUIDE_KNOWN),
+                       endpoint=f"KORAIL userStation.do {kind}", mode=validate_schema_drift_mode(schema_drift))
+    for row in rows:
         raw_sequence = row.get("stationSeq")
         if _integer(raw_sequence, "stationSeq") < 1:
             raise KricServerError("KORAIL stationSeq must be positive")
@@ -134,7 +162,8 @@ def parse_korail_guide_page(payload: Mapping[str, Any], *, kind: GuideKind, page
 
 class KorailPublicClient:
     """공개 안내 전용 키 없는 client. 요청 간 최소 1초, redirect·자동 재시도 없음."""
-    def __init__(self, *, timeout: float = 30) -> None:
+    def __init__(self, *, timeout: float = 30, schema_drift: SchemaDriftMode = "raise") -> None:
+        self.schema_drift = validate_schema_drift_mode(schema_drift)
         self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False)
         self._lock = asyncio.Lock()
         self._last_request: float | None = None
@@ -178,13 +207,13 @@ class KorailPublicClient:
         return payload
 
     async def get_stations(self) -> tuple[KorailPublicStation, ...]:
-        return parse_korail_public_stations(await self._get(_STATIONS))
+        return parse_korail_public_stations(await self._get(_STATIONS), schema_drift=self.schema_drift)
 
     async def get_guide_page(self, *, kind: GuideKind, page: int = 1, category_code: str = "") -> KorailGuidePage:
         if kind not in {"ktx", "main"} or isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 50 or len(category_code) > 40 or not all(ch.isascii() and (ch.isalnum() or ch == "_") for ch in category_code):
             raise KricInvalidParameterError("KORAIL guide kind/page/line is invalid")
         payload = await self._get(_GUIDE, {"mode": "list", "page": str(page), "schOpt2": kind, "schStr": "", "schFld": category_code})
-        return parse_korail_guide_page(payload, kind=kind, page=page)
+        return parse_korail_guide_page(payload, kind=kind, page=page, schema_drift=self.schema_drift)
 
     async def get_category_stations(self, *, kind: GuideKind, category_code: str, max_pages: int = 10) -> KorailGuidePage:
         if not category_code or isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= 50:

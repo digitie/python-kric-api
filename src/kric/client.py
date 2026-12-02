@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from ._drift import SchemaDriftMode, validate_schema_drift_mode
 from .exceptions import (
     KricAuthError,
     KricInvalidParameterError,
@@ -23,6 +24,10 @@ from .models import (
     SubwayTimetableEntry,
 )
 from .parse import (
+    STATION_INFO_FIELDS,
+    STATION_TIMETABLE_FIELDS,
+    SUBWAY_ROUTE_FIELDS,
+    SUBWAY_TIMETABLE_FIELDS,
     parse_many,
     parse_station_facility,
     parse_station_info,
@@ -44,7 +49,9 @@ class KricClient:
         base_url: str = BASE_URL,
         timeout: float = 30.0,
         client: httpx.AsyncClient | None = None,
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
+        self.schema_drift = validate_schema_drift_mode(schema_drift)
         key = service_key.strip()
         if not key:
             raise KricInvalidParameterError("service_key must not be blank")
@@ -76,7 +83,10 @@ class KricClient:
     ) -> tuple[StationInfo, ...]:
         """역 위치·주소·다국어 명칭을 반환한다. 최소 하나의 역 선택 인자가 필요하다."""
         params = _station_params(rail_operator_code, line_code, station_code, station_name)
-        return parse_many(await self._get("convenientInfo/stationInfo", params), parse_station_info)
+        return parse_many(
+            await self._get("convenientInfo/stationInfo", params), parse_station_info,
+            fields=STATION_INFO_FIELDS, endpoint="convenientInfo/stationInfo", schema_drift=self.schema_drift,
+        )
 
     async def get_subway_route_info(
         self, *, metro_area_code: str, line_code: str
@@ -85,7 +95,8 @@ class KricClient:
         rows = parse_many(await self._get("trainUseInfo/subwayRouteInfo", {
             "mreaWideCd": _required(metro_area_code, "metro_area_code"),
             "lnCd": _required(line_code, "line_code"),
-        }), parse_subway_route_stop)
+        }), parse_subway_route_stop, fields=SUBWAY_ROUTE_FIELDS,
+            endpoint="trainUseInfo/subwayRouteInfo", schema_drift=self.schema_drift)
         group_order: dict[str, int] = {}
         for row in rows:
             group_order.setdefault(row.route_code or "", len(group_order))
@@ -103,7 +114,8 @@ class KricClient:
         """역 기준 시간표를 원시 시각 문자열과 공식 요일 코드로 반환한다."""
         return parse_many(await self._get("convenientInfo/stationTimetable", _timetable_params(
             rail_operator_code, line_code, station_code, day_code
-        )), parse_station_timetable_entry)
+        )), parse_station_timetable_entry, fields=STATION_TIMETABLE_FIELDS,
+            endpoint="convenientInfo/stationTimetable", schema_drift=self.schema_drift)
 
     async def get_subway_timetable(
         self, *, rail_operator_code: str, line_code: str, station_code: str, day_code: ServiceDayCode | str
@@ -111,7 +123,8 @@ class KricClient:
         """도시철도 열차별 시간표를 원시 시각 문자열과 공식 요일 코드로 반환한다."""
         return parse_many(await self._get("trainUseInfo/subwayTimetable", _timetable_params(
             rail_operator_code, line_code, station_code, day_code
-        )), parse_subway_timetable_entry)
+        )), parse_subway_timetable_entry, fields=SUBWAY_TIMETABLE_FIELDS,
+            endpoint="trainUseInfo/subwayTimetable", schema_drift=self.schema_drift)
 
     async def get_station_facilities(
         self, *, rail_operator_code: str, line_code: str, station_code: str

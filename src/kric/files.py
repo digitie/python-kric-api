@@ -23,7 +23,13 @@ from .exceptions import (
 )
 from .models import FileStationInfo, KricFileDownload, KricFileTable, StationCodeInfo
 from .storage import RustfsObjectStore, StoredObject
-from .parse import as_raw_mapping, float_or_none, require_fields, string_or_none
+from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
+from .parse import (
+    as_raw_mapping,
+    float_or_none,
+    require_fields,
+    string_or_none,
+)
 
 FILE_DOWNLOAD_URL = "https://data.kric.go.kr/rips/dataset/download.file"
 KRIC_FILE_HOST = "data.kric.go.kr"
@@ -43,6 +49,36 @@ _STATION_INFO_REQUIRED_HEADERS = (
     "운영노선",
     "역 번호",
     "역명(한글)",
+)
+# 필수 헤더 밖에서 typed 모델이 읽는 열. 헤더가 사라지면 모든 행의 값이 None이 되므로 형식
+# 변경으로 본다. 근거: 2026-12-02 내려받은 dataset 1294 `역사정보_20260701.xlsx`의 29개 헤더(검증).
+_STATION_INFO_SOURCE_FIELD_KEYS: dict[str, tuple[str, ...]] = {
+    "station_type": ("역 종류",),
+    "english_name": ("역명(영어)",),
+    "romanized_name": ("역명(로마자)",),
+    "japanese_name": ("역명(일본어)",),
+    "simplified_chinese_name": ("역명(중국어간체)",),
+    "traditional_chinese_name": ("역명(중국어번체)",),
+    "sub_station_name": ("역명(부역명)",),
+    "lot_address": ("역 주소(지번주소)",),
+    "station_phone_number": ("역사 전화번호",),
+    "longitude": ("역 위치(경도)",),
+    "latitude": ("역 위치(위도)",),
+    "road_address": ("역 주소(도로명 주소)",),
+    "data_reference_date": ("데이터 기준일자",),
+    "facilities.transfer": ("환승역 여부",),
+    "facilities.lost_and_found": ("유실물 취급여부",),
+    "facilities.safety_step": ("안전발판 유무",),
+    "facilities.screen_door": ("스크린도어 설치유무",),
+    "facilities.platform_link": ("승강장 연결여부",),
+}
+# 원본에 있지만 typed 모델이 읽지 않는 열(raw로만 보존). 처음 보는 키 보고에서 뺀다.
+_STATION_INFO_OTHER_HEADERS = (
+    "환승노선명", "승강장 유형", "신설일자", "폐지일자", "상행거리", "하행거리", "참고사항",
+)
+_STATION_INFO_SOURCE_FIELDS = SourceFields(
+    _STATION_INFO_SOURCE_FIELD_KEYS,
+    known_keys=frozenset((*_STATION_INFO_REQUIRED_HEADERS, *_STATION_INFO_OTHER_HEADERS)),
 )
 _STATION_CODE_REQUIRED_HEADERS = (
     "RAIL_OPR_ISTT_CD",
@@ -80,7 +116,9 @@ class KricFileClient:
         max_rows: int = DEFAULT_MAX_ROWS,
         max_columns: int = DEFAULT_MAX_COLUMNS,
         client: httpx.AsyncClient | None = None,
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
+        self.schema_drift = validate_schema_drift_mode(schema_drift)
         if (
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
@@ -163,6 +201,7 @@ class KricFileClient:
             max_uncompressed_bytes=self.max_uncompressed_bytes,
             max_rows=self.max_rows,
             max_columns=self.max_columns,
+            schema_drift=self.schema_drift,
         )
 
     async def get_station_codes(self) -> tuple[StationCodeInfo, ...]:
@@ -204,6 +243,7 @@ class KricFileClient:
             max_uncompressed_bytes=self.max_uncompressed_bytes,
             max_rows=self.max_rows,
             max_columns=self.max_columns,
+            schema_drift=self.schema_drift,
         )
         stored = await self._archive_download(
             store,
@@ -304,8 +344,10 @@ def parse_nationwide_station_info_xlsx(
     max_uncompressed_bytes: int = DEFAULT_MAX_UNCOMPRESSED_BYTES,
     max_rows: int = DEFAULT_MAX_ROWS,
     max_columns: int = DEFAULT_MAX_COLUMNS,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> tuple[FileStationInfo, ...]:
     """dataset 1294의 첫 worksheet를 typed 역사 기준정보로 변환한다."""
+    schema_drift = validate_schema_drift_mode(schema_drift)
     table = parse_xlsx_table(
         content,
         max_compressed_bytes=max_compressed_bytes,
@@ -317,6 +359,11 @@ def parse_nationwide_station_info_xlsx(
     if missing:
         raise KricServerError(
             "KRIC station-info workbook is missing required headers: " + ", ".join(missing)
+        )
+    if table.rows:
+        check_schema_drift(
+            table.headers, _STATION_INFO_SOURCE_FIELDS,
+            endpoint=f"KRIC dataset {NATIONWIDE_STATION_INFO_DATASET_ID} XLSX", mode=schema_drift,
         )
     return tuple(parse_nationwide_station_info_row(row) for row in table.rows)
 
