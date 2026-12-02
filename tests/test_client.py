@@ -208,7 +208,7 @@ _BASE_HEADERS = [
     "철도운영기관명", "운영노선", "역 종류", "역 번호", "역명(한글)", "역명(영어)",
     "역 위치(경도)", "역 위치(위도)", "역 주소(도로명 주소)", "데이터 기준일자",
 ]
-_SOURCE_HEADERS = [header for (header,) in _STATION_INFO_SOURCE_FIELDS.values()]
+_SOURCE_HEADERS = [header for (header,) in _STATION_INFO_SOURCE_FIELDS.fields.values()]
 
 
 def _station_info_workbook_bytes() -> bytes:

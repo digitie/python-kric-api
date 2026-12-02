@@ -73,12 +73,18 @@ asyncio.run(main())
 ### 형식 변경 감지
 
 원천이 필드·열 이름을 바꾸면 옛 이름만 읽는 파서는 오류 없이 `None`을 채운다. 그래서 응답 행이 1개 이상일 때
-모델이 읽는 선택 필드(예: 역 위경도 `stinLocLat`/`stinLocLon`, 시간표 `arvTm`/`dptTm`, dataset 1294 XLSX의
-`역 위치(경도)`·편의시설 열, 항만가이드라인 CSV의 `선수방위` 등, 코레일 역 좌표·노선 코드, KOMSA 운항 상태)의
-키(XLSX·CSV는 헤더)가 **모든 행에서 없으면** `KricSchemaDriftError`(`KricServerError` 하위)를 낸다.
-키가 있고 값이 빈 것, 일부 행에만 없는 것, 새 키가 추가된 것은 실패가 아니다. 예외의 `endpoint`·`missing_fields`·
-`unexpected_keys`(처음 보는 키 최대 10개)로 바뀐 내용을 알 수 있고 값은 담지 않는다. 식별 필드는 기존처럼
-`require_fields`가 행마다 검사한다. 원천이 생략할 수 있는 기항지 `lat`/`lot`, 코레일 안내 `addr`/`tel`은 검사하지 않는다.
+모델이 읽는 선택 필드의 키(XLSX·CSV는 헤더, 빈 헤더 셀은 무시)가 **모든 행에서 없으면** 형식 변경으로 본다.
+키가 있고 값이 빈 것, 일부 행에만 없는 것, 새 키가 추가된 것은 실패가 아니다. 식별 필드는 기존처럼
+`require_fields`가 행마다 검사한다. 형식 변경을 찾으면 항상 `kric` logger에 WARNING(키 이름만)을 남긴다.
+
+- 검증(실제 파일·응답으로 확인) — 사라지면 `KricSchemaDriftError`(`KricServerError` 하위): dataset 1294 XLSX의
+  선택 열 16개, 항만가이드라인 CSV 선택 열 5개(행이 있는 파일만), 코레일 역 좌표, 코레일 안내 노선 코드.
+- 미검증(근거가 실응답 1행·fixture뿐) — 사라져도 `KricSchemaDriftWarning` 경고만(`[미검증]`): KRIC Open API
+  역 위경도·시간표 시각·시종착역·노선 역명, KOMSA 연안여객선 도착항·운항 상태.
+- 예외 속성: `endpoint`·`missing_fields`·`unexpected_keys`(최대 10개)·`unverified_fields`. 값은 담지 않는다.
+- 모든 클라이언트와 공개 파서 함수에 `schema_drift="raise"|"warn"`(기본 raise)이 있다.
+- 검사하지 않는 것: 원천이 생략할 수 있는 기항지 `lat`/`lot`, 코레일 안내 `addr`/`tel`.
+  미검증 → 검증 승격 절차는 `kric/_drift.py` 문서에 있다.
 
 ## 공공데이터포털 여객선 API
 

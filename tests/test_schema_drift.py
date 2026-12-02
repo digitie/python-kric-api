@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from io import BytesIO
 
+import logging
+
 import httpx
 import pytest
 import respx
@@ -12,16 +14,22 @@ from openpyxl import Workbook
 from kric import (
     DataGoKrMaritimeClient,
     KricClient,
+    KricInvalidParameterError,
+    KorailPublicClient,
+    KricFileClient,
     KricSchemaDriftError,
+    KricSchemaDriftWarning,
     KricServerError,
+    PortGuidelineFileClient,
     parse_korail_guide_page,
     parse_korail_public_stations,
     parse_nationwide_station_info_xlsx,
     parse_port_guideline_locations,
 )
-from kric.parse import check_schema_drift
+from kric._drift import SourceFields, check_schema_drift
 
-FIELDS = {"name": ("nm",), "count": ("cnt",)}
+FIELDS = SourceFields({"name": ("nm",), "count": ("cnt",), "memo": ("memo",)},
+                      unverified=frozenset({"memo"}))
 STATION_INFO_URL = "https://openapi.kric.go.kr/openapi/convenientInfo/stationInfo"
 TIMETABLE_URL = "https://openapi.kric.go.kr/openapi/convenientInfo/stationTimetable"
 STATION_ROW = {
@@ -52,25 +60,57 @@ def _workbook(headers: list[str]) -> bytes:
 
 def test_empty_values_sparse_rows_and_empty_responses_are_not_drift() -> None:
     check_schema_drift([], FIELDS, endpoint="op")
-    check_schema_drift([{"nm": "", "cnt": None}], FIELDS, endpoint="op")
-    check_schema_drift([{"nm": "a", "cnt": "1"}, {"other": "b"}], FIELDS, endpoint="op")
+    check_schema_drift([{"nm": "", "cnt": None, "memo": None}], FIELDS, endpoint="op")
+    check_schema_drift([{"nm": "a", "cnt": "1", "memo": "m"}, {"other": "b"}], FIELDS, endpoint="op")
+    # 빈 헤더 셀은 헤더로 세지 않는다.
+    check_schema_drift(["", "  "], FIELDS, endpoint="op")
 
 
-def test_missing_key_in_every_row_reports_fields_and_new_keys_without_values() -> None:
-    with pytest.raises(KricSchemaDriftError) as caught:
-        check_schema_drift([{"nm": "비밀", "cnt_v2": "77"}], FIELDS, endpoint="op")
+def test_missing_key_in_every_row_reports_fields_and_new_keys_without_values(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="kric"):
+        with pytest.raises(KricSchemaDriftError) as caught:
+            check_schema_drift([{"nm": "비밀", "cnt_v2": "77"}], FIELDS, endpoint="op")
     error = caught.value
     assert isinstance(error, KricServerError)
     assert (error.endpoint, error.missing_fields, error.unexpected_keys) == (
-        "op", {"count": ("cnt",)}, ("cnt_v2",)
+        "op", {"count": ("cnt",), "memo": ("memo",)}, ("cnt_v2",)
     )
+    assert error.unverified_fields == ("memo",)
+    assert "memo(memo)[미검증]" in str(error)
     assert "비밀" not in str(error) and "77" not in str(error)
+    assert "count(cnt)" in caplog.text and "비밀" not in caplog.text
+
+
+def test_unverified_only_warns_even_in_raise_mode(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="kric"):
+        with pytest.warns(KricSchemaDriftWarning, match=r"memo\(memo\)\[미검증\]"):
+            check_schema_drift([{"nm": "a", "cnt": "1"}], FIELDS, endpoint="op", mode="raise")
+    assert "memo(memo)" in caplog.text
+
+
+def test_warn_mode_downgrades_verified_drift() -> None:
+    with pytest.warns(KricSchemaDriftWarning, match=r"count\(cnt\)"):
+        check_schema_drift([{"nm": "a", "memo": "m"}], FIELDS, endpoint="op", mode="warn")
 
 
 def test_unexpected_keys_are_capped() -> None:
     with pytest.raises(KricSchemaDriftError) as caught:
-        check_schema_drift([{"nm": "a", **{f"k{i:02d}": i for i in range(30)}}], FIELDS, endpoint="op")
+        check_schema_drift([{"nm": "a", "memo": "m", **{f"k{i:02d}": i for i in range(30)}}], FIELDS,
+                           endpoint="op")
     assert len(caught.value.unexpected_keys) == 10
+
+
+@pytest.mark.parametrize("factory", [
+    lambda: KricClient("key", schema_drift="off"),
+    lambda: KricFileClient(schema_drift="off"),
+    lambda: DataGoKrMaritimeClient("key", schema_drift="off"),
+    lambda: KorailPublicClient(schema_drift="off"),
+    lambda: PortGuidelineFileClient(schema_drift="off"),
+    lambda: parse_port_guideline_locations(b"x", schema_drift="off"),
+])
+def test_invalid_schema_drift_mode_is_rejected(factory) -> None:
+    with pytest.raises(KricInvalidParameterError):
+        factory()
 
 
 @respx.mock
@@ -80,10 +120,10 @@ async def test_renamed_station_coordinates_fail_instead_of_becoming_none() -> No
         json={"header": {"resultCnt": 1, "resultCode": "00"}, "body": [row]}
     )
     async with KricClient("test-key") as client:
-        with pytest.raises(KricSchemaDriftError) as caught:
-            await client.get_station_info(station_code="312")
-    assert caught.value.missing_fields == {"latitude": ("stinLocLat",)}
-    assert caught.value.unexpected_keys == ("stinLat",)
+        # 근거가 실응답 1행뿐이라 미검증 — 사라져도 경고만 낸다(값은 None).
+        with pytest.warns(KricSchemaDriftWarning, match=r"latitude\(stinLocLat\)\[미검증\].*stinLat"):
+            (station,) = await client.get_station_info(station_code="312")
+    assert station.latitude is None
 
 
 @respx.mock
@@ -107,7 +147,7 @@ async def test_renamed_timetable_time_fails() -> None:
         json={"header": {"resultCnt": 1, "resultCode": "00"}, "body": [row]}
     )
     async with KricClient("test-key") as client:
-        with pytest.raises(KricSchemaDriftError, match="arrival_time"):
+        with pytest.warns(KricSchemaDriftWarning, match="arrival_time"):
             await client.get_station_timetable(
                 rail_operator_code="S1", line_code="3", station_code="312", day_code="9",
             )
@@ -169,5 +209,18 @@ async def test_coastal_schedule_status_rename_is_drift() -> None:
         }}}})
     )
     async with DataGoKrMaritimeClient("data-go-test-key") as client:
-        with pytest.raises(KricSchemaDriftError, match="operation_status_code"):
+        with pytest.warns(KricSchemaDriftWarning, match="operation_status_code"):
             await client.get_coastal_ferry_schedules(schedule_date="20260921", vessel_name="가상호")
+
+
+def test_port_guideline_header_without_rows_is_not_checked() -> None:
+    csv = "테이블 구분,행 구분,위치 순서,항구 명,위도,경도\r\n".encode("cp949")
+    with pytest.raises(KricServerError, match="no locations"):
+        parse_port_guideline_locations(csv)
+
+
+def test_station_file_drift_can_be_downgraded_to_warning() -> None:
+    headers = [("새 열" if name == "역 위치(경도)" else name) for name in XLSX_HEADERS]
+    with pytest.warns(KricSchemaDriftWarning, match="longitude"):
+        rows = parse_nationwide_station_info_xlsx(_workbook(headers), schema_drift="warn")
+    assert rows[0].longitude is None
