@@ -41,7 +41,8 @@ pip install -e ".[dev]"
 나머지 노선·편의시설의 실제 성공 계약은 별도 검증 대상입니다.
 소비 서비스는 역·운행일별 갱신 간격과 일일 예산을 관리하고 요청 실패를 즉시 재시도하지 않습니다.
 `resultCode="03"`과 명시적인 null 본문은 `KricNoDataError`로 구분합니다. 정상 빈 시간표로 바꾸지 않으며,
-소비자는 이전 정상 저장본을 보존하고 다음 역을 수집할 수 있습니다. 본문 키가 누락되면 기존 서버 오류로 처리합니다. 2026-11-01 실제 응답과
+소비자는 이전 정상 저장본을 보존하고 다음 역을 수집할 수 있습니다. 본문 키가 누락되면 기존 서버 오류로 처리합니다.
+2026-11-01 실제 응답과
 [KRIC 문의 답변](https://data.kric.go.kr/rips/M_04_04/detail.do?id=115)의 데이터 부재 코드를 대조했습니다.
 KRIC 서비스키를 코드·로그·fixture에 넣지 마세요.
 
@@ -101,8 +102,13 @@ asyncio.run(main())
 - 미검증(근거가 실응답 1행·fixture뿐) — 사라져도 `KricSchemaDriftWarning` 경고만(`[미검증]`): KRIC Open API
   역 위경도·시간표 시각·시종착역·노선 역명, KOMSA 연안여객선 도착항·운항 상태.
 - 예외 속성: `endpoint`·`missing_fields`·`unexpected_keys`(최대 10개)·`unverified_fields`. 값은 담지 않는다.
-- 모든 클라이언트와 공개 파서 함수에 `schema_drift="raise"|"warn"`(기본 raise)이 있다.
-- 검사하지 않는 것: 원천이 생략할 수 있는 기항지 `lat`/`lot`, 코레일 안내 `addr`/`tel`.
+- 아래 원천은 모든 항목에서 키가 사라진 경우에도 형식 변경으로 단정할 표본이 부족해 경고만 낸다.
+  KRIC 일반철도·KTX 목록의 코레일 상세 연결(`stationSeq`), 부산교통공사 시간 행의
+  `course-mark-<n>`, TAGO 국내선박 운항의 운임(`charge`), KOMSA 기항지의 좌표
+  (`lat`·`lot`)와 행정구역(`admdst_ctpv_cd`·`admdst_ctpv_nm`·`admdst_sgg_nm`)이 해당한다.
+- 형식 변경 감지를 수행하는 클라이언트와 진입 파서는 `schema_drift="raise"|"warn"`(기본 raise)을 받는다.
+  `HumetroClient`와 `KricGeneralStationClient`도 이에 포함된다.
+- 코레일 안내의 선택 주소·전화(`addr`·`tel`)는 감지 대상에서 제외한다.
   미검증 → 검증 승격 절차는 `kric/_drift.py` 문서에 있다.
 
 ## 공공데이터포털 여객선 API

@@ -31,9 +31,24 @@ DOMESTIC_SHIP_BASE_URL = "https://apis.data.go.kr/1613000/DmstcShipNvgInfo"
 COASTAL_SCHEDULE_BASE_URL = "https://apis.data.go.kr/B554035/oprt-schd-info-v2"
 PORT_CALL_BASE_URL = "https://apis.data.go.kr/B554035/port-call-info-v2"
 T = TypeVar("T")
-# 필수(require_fields) 밖에서 운항 판단에 쓰는 필드. 실응답 표본이 없어 미검증(경고만)이다.
-# 기항지 lat/lot은 원천이 생략할 수 있어(tests/test_port_calls.py::test_optional_fields_may_be_absent)
-# 검사하지 않는다.
+# transport가 쓰는 호출. 실응답 표본이 없어 모두 미검증(경고만)이다.
+# GetShipOpratInfoList: 식별·시각은 require_fields가 행마다 검사하고, 운임(charge)만 선택 필드다.
+_DOMESTIC_OPERATION_FIELDS = SourceFields(
+    {"fare": ("charge",)},
+    verified=False,
+    known_keys=frozenset({"vihicleNm", "depPlaceNm", "arrPlaceNm", "depPlandTime", "arrPlandTime"}),
+)
+# get-port-call-info-v2: 좌표·행정구역은 원천이 행마다 생략할 수 있다(test_optional_fields_may_be_absent).
+# 응답 전체에서 사라질 때만 경고한다. GetPortList는 typed 필드가 식별 필드뿐이라 검사할 선택 필드가 없다.
+_PORT_CALL_FIELDS = SourceFields(
+    {
+        "latitude": ("lat",), "longitude": ("lot",), "province_code": ("admdst_ctpv_cd",),
+        "province_name": ("admdst_ctpv_nm",), "district_name": ("admdst_sgg_nm",),
+    },
+    verified=False,
+    known_keys=frozenset({"portcl_cd", "portcl_nm"}),
+)
+# 아래 연안 운항 선택 필드는 실응답 표본이 없어 미검증(경고만)이다.
 _COASTAL_SCHEDULE_FIELDS = SourceFields(
     {
         "departure_port_name": ("oport_nm",), "destination_port_code": ("dest_cd",),
@@ -121,7 +136,9 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             DOMESTIC_SHIP_BASE_URL, "GetShipOpratInfoList", params, response_type="_type"
         )
-        return tuple(_parse_domestic_operation(row) for row in _extract_items_or_empty(payload))
+        rows = _extract_items_or_empty(payload)
+        check_schema_drift(rows, _DOMESTIC_OPERATION_FIELDS, endpoint="TAGO GetShipOpratInfoList", mode=self.schema_drift)
+        return tuple(_parse_domestic_operation(row) for row in rows)
 
     async def get_ferry_terminals(self, *, page_no: int = 1, num_of_rows: int = 100) -> tuple[FerryTerminal, ...]:
         """국내선박운항정보가 제공하는 여객선 터미널 기준정보를 조회한다."""
@@ -194,6 +211,7 @@ class DataGoKrMaritimeClient:
         rows = _extract_items_or_empty(payload)
         if _total_count(payload) != len(rows):
             raise KricServerError("KOMSA port call response is incomplete")
+        check_schema_drift(rows, _PORT_CALL_FIELDS, endpoint="KOMSA get-port-call-info-v2", mode=self.schema_drift)
         return tuple(_parse_port_call(row) for row in rows)
 
     async def _get(

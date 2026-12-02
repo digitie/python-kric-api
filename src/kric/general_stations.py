@@ -15,12 +15,16 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .exceptions import KricAuthError, KricNetworkError, KricRateLimitError, KricServerError
 from .korail_public import GuideKind, KorailPublicClient, KorailStationGuide
 
 DirectoryKind = Literal["general", "ktx"]
 _URL = "https://file.kric.go.kr/jsp/board/portal/sub05/est/estationList.jsp"
 _KINDS = {"general": ("A020240002", "일반철도"), "ktx": ("A020240001", "KTX역")}
+# 목록 열 6개는 행마다 이미 검사한다. 상세 링크(코레일 stationSeq)는 행마다 없을 수 있지만, 한 쪽의
+# 모든 행에서 사라지면 링크 markup이 바뀐 것이다(좌표 연결이 조용히 끊긴다). 실조회 표본이 없어 미검증.
+_DIRECTORY_FIELDS = SourceFields({"station_sequence": ("detail_link",)}, verified=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +92,8 @@ class _DirectoryParser(HTMLParser):
         if self.cell is not None and not self.hidden: self.cell.append(value)
 
 
-def parse_kric_directory_page(html: str, *, kind: DirectoryKind, page: int) -> KricDirectoryPage:
+def parse_kric_directory_page(html: str, *, kind: DirectoryKind, page: int,
+                              schema_drift: SchemaDriftMode = "raise") -> KricDirectoryPage:
     if kind not in _KINDS or type(page) is not int or not 1 <= page <= 100:
         raise ValueError("KRIC directory kind/page is invalid")
     parser = _DirectoryParser(); parser.feed(html)
@@ -126,12 +131,16 @@ def parse_kric_directory_page(html: str, *, kind: DirectoryKind, page: int) -> K
                 raise KricServerError("KRIC directory detail identifier is invalid")
             sequence = values[0]
         rows.append(KricDirectoryRow(ordinal, cells[1], cells[2], cells[3], cells[4], sequence))
+    check_schema_drift([{"detail_link": True} if link else {} for _cells, link in parser.rows], _DIRECTORY_FIELDS,
+                       endpoint=f"KRIC estationList.jsp {kind}", mode=validate_schema_drift_mode(schema_drift))
     return KricDirectoryPage(total, page, pages, tuple(rows))
 
 
 class KricGeneralStationClient:
     """KRIC이 회원 인증 없이 공개하는 목록. 좌표는 KRIC의 코레일 공식 연결만 사용한다."""
-    def __init__(self, *, timeout: float = 30, before_request: Callable[[], None] | None = None) -> None:
+    def __init__(self, *, timeout: float = 30, before_request: Callable[[], None] | None = None,
+                 schema_drift: SchemaDriftMode = "raise") -> None:
+        self.schema_drift = validate_schema_drift_mode(schema_drift)
         self._before_request = before_request
         self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, event_hooks={"request": [self._guard]})
         self._timeout = timeout
@@ -165,7 +174,7 @@ class KricGeneralStationClient:
             finally: self._last = monotonic()
         try: html = data.decode("utf-8")
         except UnicodeError: raise KricServerError("KRIC directory encoding is invalid") from None
-        return parse_kric_directory_page(html, kind=kind, page=page)
+        return parse_kric_directory_page(html, kind=kind, page=page, schema_drift=self.schema_drift)
 
     async def get_general_stations(self) -> tuple[KricGeneralStation, ...]:
         rows: list[KricDirectoryRow] = []
@@ -184,7 +193,7 @@ class KricGeneralStationClient:
                 json.dumps([row.kind, row.route_label, row.name, row.address], ensure_ascii=False).encode()).hexdigest()
             groups.setdefault(key, []).append(row)
         linked: dict[str, KorailStationGuide] = {}
-        async with KorailPublicClient(timeout=self._timeout) as korail:
+        async with KorailPublicClient(timeout=self._timeout, schema_drift=self.schema_drift) as korail:
             korail._client.event_hooks["request"].append(self._guard)
             guide_kinds: tuple[GuideKind, ...] = ("main", "ktx")
             for guide_kind in guide_kinds:

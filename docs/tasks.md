@@ -9,4 +9,6 @@
 
 ## 대기
 
+- [ ] 여객선 운임·기항지 좌표/행정구역의 전체 누락을 형식 변경으로 판정할 수 있는 실제 표본 확보
+
 - [ ] T-003 `subwayTimetableExp`, `stPlf`, `stationCongestion`, 환승/이동/엘리베이터 API 신청 결과 반영
