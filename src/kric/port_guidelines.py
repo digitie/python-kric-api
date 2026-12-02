@@ -12,6 +12,7 @@ import httpx
 
 from .exceptions import KricInvalidParameterError, KricNetworkError, KricRateLimitError, KricServerError
 from .models import PortGuidelineLocation
+from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .parse import as_raw_mapping, float_or_none, require_fields
 from .storage import RustfsObjectStore, StoredObject
 
@@ -22,6 +23,14 @@ PORT_GUIDELINE_LOCATION_URL = (
 PORT_GUIDELINE_SOURCE_ID = "15121268"
 DEFAULT_MAX_PORT_GUIDELINE_BYTES = 2 * 1024 * 1024
 _REQUIRED_HEADERS = ("항구 명", "위도", "경도")
+# 필수 밖에서 모델이 읽는 열. 2026-12-02 내려받은 원본 CSV 헤더 9개로 확인했다(검증).
+_SOURCE_FIELDS = SourceFields(
+    {
+        "table_kind": ("테이블 구분",), "row_kind": ("행 구분",), "position_order": ("위치 순서",),
+        "heading": ("선수방위",), "registered_at": ("등록 일시",),
+    },
+    known_keys=frozenset((*_REQUIRED_HEADERS, "등록자ID")),
+)
 
 
 class PortGuidelineFileClient:
@@ -33,7 +42,9 @@ class PortGuidelineFileClient:
         timeout: float = 30.0,
         max_download_bytes: int = DEFAULT_MAX_PORT_GUIDELINE_BYTES,
         client: httpx.AsyncClient | None = None,
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
+        self.schema_drift = validate_schema_drift_mode(schema_drift)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not isfinite(timeout) or timeout <= 0:
             raise KricInvalidParameterError("timeout must be positive")
         if isinstance(max_download_bytes, bool) or not isinstance(max_download_bytes, int) or max_download_bytes <= 0:
@@ -54,14 +65,14 @@ class PortGuidelineFileClient:
 
     async def get_locations(self) -> tuple[PortGuidelineLocation, ...]:
         """공개 CSV를 다운로드해 원문 문자열과 WGS84 숫자 좌표를 함께 반환한다."""
-        return parse_port_guideline_locations(await self._download())
+        return parse_port_guideline_locations(await self._download(), schema_drift=self.schema_drift)
 
     async def get_locations_to_rustfs(
         self, store: RustfsObjectStore
     ) -> tuple[tuple[PortGuidelineLocation, ...], StoredObject]:
         """검증한 CSV를 RustFS에 보관한 뒤 같은 bytes에서 파싱한 위치를 반환한다."""
         content = await self._download()
-        locations = parse_port_guideline_locations(content)
+        locations = parse_port_guideline_locations(content, schema_drift=self.schema_drift)
         checksum = hashlib.sha256(content).hexdigest()
         stored = await store.put_bytes(
             object_key=store.prefixed_key("data-go-kr", f"dataset-{PORT_GUIDELINE_SOURCE_ID}", f"{checksum}.csv"),
@@ -93,8 +104,11 @@ class PortGuidelineFileClient:
         return bytes(chunks)
 
 
-def parse_port_guideline_locations(content: bytes) -> tuple[PortGuidelineLocation, ...]:
+def parse_port_guideline_locations(
+    content: bytes, *, schema_drift: SchemaDriftMode = "raise"
+) -> tuple[PortGuidelineLocation, ...]:
     """CP949로 제공되는 공식 CSV를 읽는다. 헤더/좌표 불일치는 빈 결과로 숨기지 않는다."""
+    schema_drift = validate_schema_drift_mode(schema_drift)
     if not isinstance(content, bytes) or not content:
         raise KricInvalidParameterError("content must be non-empty bytes")
     try:
@@ -128,4 +142,7 @@ def parse_port_guideline_locations(content: bytes) -> tuple[PortGuidelineLocatio
         )
     if not locations:
         raise KricServerError("port guideline CSV contains no locations")
+    # 행이 있는 파일에서만 헤더 형식 변경을 본다.
+    check_schema_drift(headers, _SOURCE_FIELDS, endpoint=f"data.go.kr dataset {PORT_GUIDELINE_SOURCE_ID} CSV",
+                       mode=schema_drift)
     return tuple(locations)
