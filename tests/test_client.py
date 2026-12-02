@@ -117,6 +117,7 @@ async def test_error_envelope_maps_quota_message():
     ({"header": {"resultCode": "03", "resultMsg": "데이터가 없습니다."}, "body": None}, KricNoDataError),
     ({"header": {"resultCode": "99", "resultMsg": "데이터가 없습니다."}, "body": None}, KricServerError),
     ({"header": {"resultCode": "03"}, "body": [{"stinCd": "0150"}]}, KricServerError),
+    ({"header": {"resultCode": "03"}}, KricServerError),
     ({"header": {"resultCode": "03"}, "response": {"body": {"items": []}}}, KricServerError),
     ({"header": {"resultCode": "03", "resultMsg": "서비스키 인증 오류"}}, KricAuthError),
 ])
@@ -125,8 +126,9 @@ async def test_no_data_is_explicit_and_does_not_mask_errors_or_populated_body(pa
         return_value=httpx.Response(200, json=payload)
     )
     async with KricClient("test-key") as client:
-        with pytest.raises(error):
+        with pytest.raises(error) as caught:
             await client.get_station_timetable(rail_operator_code="S1", line_code="1", station_code="0150", day_code="9")
+        assert type(caught.value) is error
 
 
 @respx.mock
