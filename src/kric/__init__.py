@@ -26,6 +26,8 @@ from .exceptions import (
     KricNetworkError,
     KricNoDataError,
     KricRateLimitError,
+    KricSchemaDriftError,
+    KricSchemaDriftWarning,
     KricServerError,
     KricStorageConfigurationError,
 )
@@ -71,6 +73,8 @@ __all__ = [
     "KricNetworkError",
     "KricNoDataError",
     "KricRateLimitError",
+    "KricSchemaDriftError",
+    "KricSchemaDriftWarning",
     "KricServerError",
     "KricStorageConfigurationError",
     "ServiceDayCode",
