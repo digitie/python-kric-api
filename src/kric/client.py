@@ -224,10 +224,10 @@ def _raise_for_error_envelope(payload: Mapping[str, Any]) -> None:
         raise KricRateLimitError(message)
     # 실제 KRIC 03 응답만 구분한다. 알 수 없는 코드나 모순된 데이터 본문을 빈 시간표로 바꾸지 않는다.
     # 2026-12-03부터 KRIC는 `body` 키 없이 `resultCnt: 0`만 담은 header로 03을 준다. 옛 `body: null`과
-    # 함께 받되, body가 없을 때는 header가 0건을 명시한 경우만 데이터 부재로 본다.
+    # 함께 받되, body가 없을 때는 응답이 header뿐이고 header가 0건을 명시한 경우만 데이터 부재로 본다.
     if code == "03" and "response" not in payload and (
         ("body" in payload and payload["body"] is None)
-        or ("body" not in payload and _declares_zero_results(header))
+        or (set(payload) == {"header"} and _declares_zero_results(header))
     ):
         raise KricNoDataError("KRIC returned no data (03)")
     raise KricServerError(message)

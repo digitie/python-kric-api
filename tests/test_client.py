@@ -124,6 +124,7 @@ async def test_error_envelope_maps_quota_message():
     ({"header": {"resultCnt": 5, "resultCode": "03", "resultMsg": "데이터가 없습니다."}}, KricServerError),
     ({"header": {"resultCnt": False, "resultCode": "03", "resultMsg": "데이터가 없습니다."}}, KricServerError),
     ({"header": {"resultCnt": 0, "resultCode": "03"}, "response": {"body": {"items": []}}}, KricServerError),
+    ({"header": {"resultCnt": 0, "resultCode": "03"}, "data": [{"stinCd": "0150"}]}, KricServerError),
     ({"header": {"resultCode": "03"}, "response": {"body": {"items": []}}}, KricServerError),
     ({"header": {"resultCode": "03", "resultMsg": "서비스키 인증 오류"}}, KricAuthError),
 ])
