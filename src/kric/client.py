@@ -222,8 +222,21 @@ def _raise_for_error_envelope(payload: Mapping[str, Any]) -> None:
         raise KricAuthError(message)
     if "초과" in message or "limit" in normalized or "quota" in normalized:
         raise KricRateLimitError(message)
-    # 실제 KRIC 03/null-body 응답만 구분한다. 알 수 없는 코드나 모순된
-    # 데이터 본문을 빈 시간표로 바꾸지 않는다.
-    if code == "03" and "body" in payload and payload["body"] is None and "response" not in payload:
+    # 실제 KRIC 03 응답만 구분한다. 알 수 없는 코드나 모순된 데이터 본문을 빈 시간표로 바꾸지 않는다.
+    # 2026-12-03부터 KRIC는 `body` 키 없이 `resultCnt: 0`만 담은 header로 03을 준다. 옛 `body: null`과
+    # 함께 받되, body가 없을 때는 응답이 header뿐이고 header가 0건을 명시한 경우만 데이터 부재로 본다.
+    if code == "03" and "response" not in payload and (
+        ("body" in payload and payload["body"] is None)
+        or (set(payload) == {"header"} and _declares_zero_results(header))
+    ):
         raise KricNoDataError("KRIC returned no data (03)")
     raise KricServerError(message)
+
+
+def _declares_zero_results(header: Mapping[str, Any]) -> bool:
+    count = header.get("resultCnt")
+    if isinstance(count, bool):
+        return False
+    if isinstance(count, int):
+        return count == 0
+    return isinstance(count, str) and count.strip() == "0"

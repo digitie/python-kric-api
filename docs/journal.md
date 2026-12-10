@@ -1,3 +1,12 @@
+## 2026-12-10 — body 없는 `03` 자료 없음 응답
+
+- 2026-12-03부터 KRIC 역 시간표는 자료가 없을 때 `body` 키 없이 `{"header":{"resultCnt":0,"resultCode":"03",...}}`만 준다.
+  옛 판정(`body: null`만 자료 없음)이 이를 `KricServerError`로 올려, Transport 시간표 수집이 공항철도 토요일 조회에서
+  연속 3회 실패로 매번 멈췄다(12-03 이후 성공 0건).
+- 이제 `body`가 없으면 응답이 header뿐이고 `resultCnt`가 0(정수 또는 "0")일 때만 `KricNoDataError`다. 건수 없음·
+  0 아닌 건수·bool 건수·`response`나 다른 최상위 키 동봉은 계속 `KricServerError`다. WSL Python3.12 334개 통과(live2개 제외), mypy 통과. 리뷰 반영: 본문 없는 03은 응답이 header뿐일 때만 받는다.
+
+
 ## 2026-12-03 — 부산 시간표·일반철도·형식 변경 감지 정리
 
 - #13은 `03` 응답에서 명시적인 null 본문만 자료 없음으로 구분하고 부산 시간표의 외부 이동을 차단한다.

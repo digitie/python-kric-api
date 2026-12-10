@@ -118,6 +118,13 @@ async def test_error_envelope_maps_quota_message():
     ({"header": {"resultCode": "99", "resultMsg": "데이터가 없습니다."}, "body": None}, KricServerError),
     ({"header": {"resultCode": "03"}, "body": [{"stinCd": "0150"}]}, KricServerError),
     ({"header": {"resultCode": "03"}}, KricServerError),
+    # 2026-12-03 이후 실제 운영 응답: body 키 없이 0건 header만 온다.
+    ({"header": {"resultCnt": 0, "resultCode": "03", "resultMsg": "데이터가 없습니다."}}, KricNoDataError),
+    ({"header": {"resultCnt": "0", "resultCode": "03", "resultMsg": "데이터가 없습니다."}}, KricNoDataError),
+    ({"header": {"resultCnt": 5, "resultCode": "03", "resultMsg": "데이터가 없습니다."}}, KricServerError),
+    ({"header": {"resultCnt": False, "resultCode": "03", "resultMsg": "데이터가 없습니다."}}, KricServerError),
+    ({"header": {"resultCnt": 0, "resultCode": "03"}, "response": {"body": {"items": []}}}, KricServerError),
+    ({"header": {"resultCnt": 0, "resultCode": "03"}, "data": [{"stinCd": "0150"}]}, KricServerError),
     ({"header": {"resultCode": "03"}, "response": {"body": {"items": []}}}, KricServerError),
     ({"header": {"resultCode": "03", "resultMsg": "서비스키 인증 오류"}}, KricAuthError),
 ])
