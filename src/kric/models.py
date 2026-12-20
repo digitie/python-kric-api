@@ -320,3 +320,99 @@ class KricFileTable:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "rows", tuple(_freeze_raw(row) for row in self.rows))
+
+
+@dataclass(frozen=True, slots=True)
+class CoastalFerryRoute:
+    """KOMSA 운항항로와 방향별 거리·시간."""
+
+    licensed_route_code: str | None
+    operating_route_code: str | None
+    operating_route_name: str | None
+    route_category_code: str | None
+    route_category_name: str | None
+    forward_minutes: str | None
+    reverse_minutes: str | None
+    forward_distance_km: str | None
+    reverse_distance_km: str | None
+    raw: Mapping[str, str | None] = field(default_factory=dict, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class CoastalFerryStatus:
+    """KOMSA 기항지별 운항상태. 상태변경시각은 실제 도착시각과 구분한다."""
+
+    schedule_date: str | None
+    departure_time: str | None
+    vessel_code: str | None
+    vessel_name: str | None
+    licensed_route_code: str | None
+    licensed_route_name: str | None
+    operating_route_code: str | None
+    operating_route_name: str | None
+    direction_code: str | None
+    direction_name: str | None
+    operation_status_code: str | None
+    operation_status_name: str | None
+    status_changed_at: str | None
+    port_code: str | None
+    port_name: str | None
+    embarked_count: str | None
+    disembarked_count: str | None
+    vessel_number: str | None
+    raw: Mapping[str, str | None] = field(default_factory=dict, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class CoastalFerrySpec:
+    """KOMSA 여객선 제원. 선종만으로 차량 선적 가능 여부를 추정하지 않는다."""
+
+    vessel_code: str | None
+    vessel_name: str | None
+    vessel_number: str | None
+    operator_name: str | None
+    gross_tonnage: str | None
+    length: str | None
+    width: str | None
+    depth: str | None
+    passenger_capacity: str | None
+    vessel_type_code: str | None
+    vessel_type_name: str | None
+    speed: str | None
+    raw: Mapping[str, str | None] = field(default_factory=dict, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class CoastalFerryForecast:
+    """KOMSA 내일 운항예보. 통제·비운항·대기지연과 검토 여부를 원문으로 보존한다."""
+
+    forecast_date: str | None
+    departure_time: str | None
+    vessel_code: str | None
+    vessel_name: str | None
+    branch_code: str | None
+    branch_name: str | None
+    licensed_route_code: str | None
+    licensed_route_name: str | None
+    operating_route_code: str | None
+    operating_route_name: str | None
+    departure_port_code: str | None
+    departure_port_name: str | None
+    operation_type_code: str | None
+    operation_type_name: str | None
+    control_reason_code: str | None
+    control_reason_name: str | None
+    non_operation_reason_code: str | None
+    non_operation_reason_name: str | None
+    delay_reason_code: str | None
+    delay_reason_name: str | None
+    operation_flag: str | None
+    delay_flag: str | None
+    review_flag: str | None
+    cancellation_flag: str | None
+    non_operation_flag: str | None
+    port_name: str | None
+    remarks: str | None
+    direction_code: str | None
+    route_category_code: str | None
+    raw: Mapping[str, str | None] = field(default_factory=dict, repr=False)

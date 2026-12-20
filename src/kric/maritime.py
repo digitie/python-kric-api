@@ -17,6 +17,10 @@ from .exceptions import (
     KricServerError,
 )
 from .models import (
+    CoastalFerryRoute,
+    CoastalFerryStatus,
+    CoastalFerrySpec,
+    CoastalFerryForecast,
     CoastalFerrySchedule,
     DomesticFerryPort,
     DomesticShipOperation,
@@ -198,6 +202,79 @@ class DataGoKrMaritimeClient:
                            mode=self.schema_drift)
         return tuple(_parse_coastal_schedule(row) for row in rows)
 
+    async def get_coastal_ferry_routes(
+        self, *, route_name: str | None = None, page_no: int = 1, num_of_rows: int = 100,
+    ) -> tuple[CoastalFerryRoute, ...]:
+        """운항항로 한 페이지를 조회한다."""
+        params = _page_params(page_no, num_of_rows)
+        if route_name is not None:
+            params["nvgSeawyNm"] = _required_text(route_name, "route_name")
+        rows = await self._komsa_items("oprt-rt-info-v3", params)
+        return tuple(_parse_route(row) for row in rows)
+
+    async def get_coastal_ferry_statuses(
+        self, *, schedule_date: date | str, vessel_name: str | None = None,
+        departure_time: str | None = None, page_no: int = 1, num_of_rows: int = 100,
+    ) -> tuple[CoastalFerryStatus, ...]:
+        """출항일자별 운항상태를 조회한다. 기항지별 행을 합치지 않는다."""
+        params = _page_params(page_no, num_of_rows)
+        params["rlvtYmd"] = _date_text(schedule_date, "schedule_date")
+        if vessel_name is not None:
+            params["psnshpNm"] = _required_text(vessel_name, "vessel_name")
+        if departure_time is not None:
+            clock = _required_text(departure_time, "departure_time")
+            if (len(clock) != 4 or not clock.isascii() or not clock.isdigit()
+                    or int(clock[:2]) > 23 or int(clock[2:]) > 59):
+                raise KricInvalidParameterError("departure_time은 HHMM 형식이어야 합니다")
+            params["sailTm"] = clock
+        rows = await self._komsa_items("ferry-route-info-v4", params)
+        return tuple(_parse_status(row) for row in rows)
+
+    async def get_coastal_ferry_specs(
+        self, *, vessel_name: str, page_no: int = 1, num_of_rows: int = 100,
+    ) -> tuple[CoastalFerrySpec, ...]:
+        """여객선명에 대응하는 제원 목록을 조회한다."""
+        params = _page_params(page_no, num_of_rows)
+        params["psnshpNm"] = _required_text(vessel_name, "vessel_name")
+        rows = await self._komsa_items("psnshpspec-v3", params)
+        return tuple(_parse_spec(row) for row in rows)
+
+    async def _komsa_items(
+        self, service: str, params: Mapping[str, str],
+    ) -> tuple[Mapping[str, Any], ...]:
+        payload = await self._get(
+            f"https://apis.data.go.kr/B554035/{service}", f"get-{service}",
+            params, response_type="dataType", strict_status=True,
+        )
+        return _komsa_page(payload, int(params["numOfRows"]))
+
+    async def get_coastal_ferry_forecasts(
+        self, *, forecast_date: date | str, detailed: bool = True,
+        vessel_name: str | None = None, port_name: str | None = None,
+        route_category_code: str | None = None, page_no: int = 1, num_of_rows: int = 100,
+    ) -> tuple[CoastalFerryForecast, ...]:
+        """내일 운항예보 상세 또는 기본 한 페이지만 요청한다."""
+        if not isinstance(detailed, bool):
+            raise KricInvalidParameterError("detailed는 bool이어야 합니다")
+        params = _page_params(page_no, num_of_rows)
+        params["ilja"] = _date_text(forecast_date, "forecast_date")
+        if vessel_name is not None:
+            params["ygnm"] = _required_text(vessel_name, "vessel_name")
+        if port_name is not None:
+            params["gicdName"] = _required_text(port_name, "port_name")
+        if route_category_code is not None:
+            if not detailed or route_category_code not in ("1", "2"):
+                raise KricInvalidParameterError("상세 예보만 항로구분 1 또는 2를 지원합니다")
+            params["hrgb"] = route_category_code
+        service, operation = (
+            ("tmr-forecastnew", "get_tmr_forecastnew") if detailed
+            else ("tmr-forecast", "get_tmr-forecast")
+        )
+        payload = await self._get(
+            f"https://apis.data.go.kr/B554035/{service}", operation, params, response_type=None,
+        )
+        return tuple(_parse_forecast(row) for row in _komsa_page(payload, num_of_rows))
+
     async def get_port_calls(self, *, name: str, province: str) -> tuple[PortCall, ...]:
         """이름·시도로 기항지를 조회한다. 잘린 응답은 유일한 결과로 오인하지 않는다.
 
@@ -215,9 +292,11 @@ class DataGoKrMaritimeClient:
         return tuple(_parse_port_call(row) for row in rows)
 
     async def _get(
-        self, base_url: str, operation: str, params: Mapping[str, str], *, response_type: str, strict_status: bool = False
+        self, base_url: str, operation: str, params: Mapping[str, str], *, response_type: str | None, strict_status: bool = False
     ) -> Mapping[str, Any]:
-        request_params = {"serviceKey": self.service_key, response_type: "JSON", **params}
+        request_params = {"serviceKey": self.service_key, **params}
+        if response_type is not None:
+            request_params[response_type] = "JSON"
         try:
             async with self._client.stream(
                 "GET", f"{base_url}/{operation}", params=request_params, follow_redirects=False
@@ -244,17 +323,19 @@ class DataGoKrMaritimeClient:
             raise KricServerError("data.go.kr maritime response is not JSON") from exc
         if not isinstance(payload, Mapping):
             raise KricServerError("data.go.kr maritime JSON response must be an object")
+        if response_type is None:
+            return _forecast_payload(payload)
         status_code = None
         if strict_status:
             root = payload.get("response", payload)
             header = root.get("header") if isinstance(root, Mapping) else None
             status_code = header.get("resultCode") if isinstance(header, Mapping) else None
             if isinstance(status_code, bool) or not isinstance(status_code, (str, int)) or not str(status_code).strip():
-                raise KricServerError("KOMSA port call response has no valid resultCode")
+                raise KricServerError("KOMSA response has no valid resultCode")
         if _raise_for_error_envelope(payload):
             return {"body": {"items": [], "totalCount": 0}}
         if strict_status and str(status_code).strip() != "200":
-            raise KricServerError("KOMSA port call response has no explicit success status")
+            raise KricServerError("KOMSA response has no explicit success status")
         return payload
 
     async def _get_ports_page(
@@ -386,7 +467,8 @@ def _raise_for_error_envelope(payload: Mapping[str, Any]) -> bool:
             return False
         if code == "153":
             return True
-        message = str(header.get("resultMsg") or "data.go.kr maritime API returned an error")
+        # 원문 메시지에는 인증 URL이 포함될 수 있으므로 예외에 싣지 않는다.
+        message = "data.go.kr maritime API returned an error"
         if code in {"20", "30", "31"}:
             raise KricAuthError(message)
         if code in {"22", "23", "117"}:
@@ -531,4 +613,168 @@ def _parse_coastal_schedule(row: Mapping[str, Any]) -> CoastalFerrySchedule:
         non_operation_reason_code=raw.get("nnavi_rsn_cd"), non_operation_reason_name=raw.get("nnavi_rsn_nm"),
         vessel_number=raw.get("vsl_no"), cancellation_other_reason=raw.get("cnls_etc_rsn"),
         route_category_code=raw.get("seawy_se_cd"), route_category_name=raw.get("seawy_se_nm"), raw=raw,
+    )
+
+
+def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """예보 전용 코드와 dataList를 공통 목록 형식으로 바꾼다."""
+    root = payload.get("response", payload)
+    header = root.get("header") if isinstance(root, Mapping) else None
+    if not isinstance(header, Mapping):
+        raise KricServerError("KOMSA 예보 응답 헤더 없음")
+    code = str(header.get("resultCode")).strip()
+    if code in ("22", "23", "117"):
+        raise KricRateLimitError("KOMSA 예보 호출 한도 초과")
+    if code == "SC001":
+        empty = root.get("body")
+        if empty is not None:
+            if not isinstance(empty, Mapping):
+                raise KricServerError("KOMSA 예보 빈 응답 형식 오류")
+            total = empty.get("totalCount", 0)
+            if (type(total) is not int or total != 0) and total != "0":
+                raise KricServerError("KOMSA 예보 빈 응답 건수 불일치")
+            if empty.get("dataList") not in (None, [], ""):
+                raise KricServerError("KOMSA 예보 빈 응답 자료 불일치")
+        return {"body": {"totalCount": 0}}
+    if code in ("20", "30", "31", "FA001"):
+        raise KricAuthError("KOMSA 예보 인증 실패")
+    if code in ("FA002", "FA003"):
+        raise KricInvalidParameterError("KOMSA 예보 요청 인자 오류")
+    if code not in ("200", "SC000"):
+        raise KricServerError("KOMSA 예보 응답 코드 오류")
+    body = root.get("body")
+    if not isinstance(body, Mapping) or "dataList" not in body:
+        raise KricServerError("KOMSA 예보 dataList 누락")
+    return {"body": {"items": {"item": body["dataList"]},
+                     **({"totalCount": body["totalCount"]} if "totalCount" in body else {})}}
+
+
+def _komsa_page(payload: Mapping[str, Any], limit: int) -> tuple[Mapping[str, Any], ...]:
+    rows = _extract_items_or_empty(payload)
+    root = payload.get("response")
+    body = (root if isinstance(root, Mapping) else payload)["body"]
+    if len(rows) > limit:
+        raise KricServerError("KOMSA 요청 행 수 초과")
+    if "totalCount" in body:
+        total = body["totalCount"]
+        if isinstance(total, str) and total.isascii() and total.isdecimal():
+            try:
+                total = int(total)
+            except ValueError:
+                raise KricServerError("KOMSA 전체 건수 범위 오류") from None
+        if type(total) is not int or total < len(rows):
+            raise KricServerError("KOMSA 전체 건수 오류")
+    return rows
+
+
+def _komsa_row(row: Mapping[str, Any], *required: str, codes: tuple[str, ...] = ()) -> dict[str, str | None]:
+    for key, value in row.items():
+        if isinstance(value, (dict, list, bool)) or (
+            (key in required or key in codes or key.endswith("_cd")) and value is not None and not isinstance(value, str)
+        ):
+            raise KricServerError("KOMSA 응답 식별자 또는 필드 형식 오류")
+    raw = as_raw_mapping(row)
+    require_fields(raw, "KOMSA", *required)
+    return raw
+
+
+def _parse_route(row: Mapping[str, Any]) -> CoastalFerryRoute:
+    raw = _komsa_row(row, "lcns_seawy_cd", "nvg_seawy_cd", "nvg_seawy_nm")
+    return CoastalFerryRoute(
+        licensed_route_code=raw.get("lcns_seawy_cd"),
+        operating_route_code=raw.get("nvg_seawy_cd"),
+        operating_route_name=raw.get("nvg_seawy_nm"),
+        route_category_code=raw.get("seawy_se_cd"),
+        route_category_name=raw.get("seawy_se_nm"),
+        forward_minutes=raw.get("fwd_nvg_req_hr"),
+        reverse_minutes=raw.get("rev_nvg_req_hr"),
+        forward_distance_km=raw.get("fwd_nvg_dist"),
+        reverse_distance_km=raw.get("rev_nvg_dist"),
+        raw=raw,
+    )
+
+
+def _parse_status(row: Mapping[str, Any]) -> CoastalFerryStatus:
+    raw = _komsa_row(
+        row, "rlvt_ymd", "sail_tm", "psnshp_cd", "psnshp_nm", "nvg_stts_cd",
+        "lcns_seawy_cd", "nvg_seawy_cd",
+    )
+    return CoastalFerryStatus(
+        schedule_date=raw.get("rlvt_ymd"),
+        departure_time=raw.get("sail_tm"),
+        vessel_code=raw.get("psnshp_cd"),
+        vessel_name=raw.get("psnshp_nm"),
+        licensed_route_code=raw.get("lcns_seawy_cd"),
+        licensed_route_name=raw.get("lcns_seawy_nm"),
+        operating_route_code=raw.get("nvg_seawy_cd"),
+        operating_route_name=raw.get("nvg_seawy_nm"),
+        direction_code=raw.get("nvg_drc_cd"),
+        direction_name=raw.get("nvg_drc_nm"),
+        operation_status_code=raw.get("nvg_stts_cd"),
+        operation_status_name=raw.get("nvg_stts_nm"),
+        status_changed_at=raw.get("nvg_stts_chg_dt"),
+        port_code=raw.get("portcl_cd"),
+        port_name=raw.get("portcl_nm"),
+        embarked_count=raw.get("emkt_nope"),
+        disembarked_count=raw.get("lvsp_nope"),
+        vessel_number=raw.get("vsl_no"),
+        raw=raw,
+    )
+
+
+def _parse_spec(row: Mapping[str, Any]) -> CoastalFerrySpec:
+    raw = _komsa_row(row, "psnshp_cd", "psnshp_nm")
+    return CoastalFerrySpec(
+        vessel_code=raw.get("psnshp_cd"),
+        vessel_name=raw.get("psnshp_nm"),
+        vessel_number=raw.get("vsl_no"),
+        operator_name=raw.get("shpcpn_nm"),
+        gross_tonnage=raw.get("gt"),
+        length=raw.get("vsl_len"),
+        width=raw.get("vsl_width"),
+        depth=raw.get("vsl_dpth"),
+        passenger_capacity=raw.get("pasngr_pscp_cnt"),
+        vessel_type_code=raw.get("kdship_cd"),
+        vessel_type_name=raw.get("kdship_nm"),
+        speed=raw.get("voyge_spd"),
+        raw=raw,
+    )
+
+
+def _parse_forecast(row: Mapping[str, Any]) -> CoastalFerryForecast:
+    raw = _komsa_row(
+        row, "ilja", "chtm", "ygcd", "ygnm",
+        codes=("jbcd", "mhcd", "uhcd", "chjc", "uhgb", "tjsu", "busu", "wdsu", "uhbh", "hrgb"),
+    )
+    return CoastalFerryForecast(
+        forecast_date=raw.get("ilja"),
+        departure_time=raw.get("chtm"),
+        vessel_code=raw.get("ygcd"),
+        vessel_name=raw.get("ygnm"),
+        branch_code=raw.get("jbcd"),
+        branch_name=raw.get("jbnm"),
+        licensed_route_code=raw.get("mhcd"),
+        licensed_route_name=raw.get("mhcdnm"),
+        operating_route_code=raw.get("uhcd"),
+        operating_route_name=raw.get("uhcdnm"),
+        departure_port_code=raw.get("chjc"),
+        departure_port_name=raw.get("chjcnm"),
+        operation_type_code=raw.get("uhgb"),
+        operation_type_name=raw.get("uhgbnm"),
+        control_reason_code=raw.get("tjsu"),
+        control_reason_name=raw.get("tjsunm"),
+        non_operation_reason_code=raw.get("busu"),
+        non_operation_reason_name=raw.get("busunm"),
+        delay_reason_code=raw.get("wdsu"),
+        delay_reason_name=raw.get("wdsunm"),
+        operation_flag=raw.get("uhyn"),
+        delay_flag=raw.get("wdyn"),
+        review_flag=raw.get("examyn"),
+        cancellation_flag=raw.get("cancelyn"),
+        non_operation_flag=raw.get("outyn"),
+        port_name=raw.get("gicdName"),
+        remarks=raw.get("bigo"),
+        direction_code=raw.get("uhbh"),
+        route_category_code=raw.get("hrgb"),
+        raw=raw,
     )
