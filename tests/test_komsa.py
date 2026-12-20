@@ -275,3 +275,37 @@ async def test_incomplete_komsa_page_never_looks_like_the_last_page(path, page, 
         else:
             with pytest.raises(KricServerError):
                 await query
+
+
+@respx.mock
+@pytest.mark.parametrize("first,second,count,valid", [
+    (4, 0, 0, False),
+    (4, "3", 1, False),
+    (3, 4, 2, False),
+    (3, None, 1, False),
+    (4, None, 2, False),
+    (3, "3", 1, True),
+    (4, 4, 2, True),
+    (None, 3, 1, True),
+    (None, None, 1, True),
+])
+async def test_route_pagination(first, second, count, valid):
+    from kric.maritime import KomsaPagination
+
+    row = dict(lcns_seawy_cd="001", nvg_seawy_cd="002", nvg_seawy_nm="가-나")
+    pagination = KomsaPagination()
+    async with DataGoKrMaritimeClient("비공개") as client:
+        for page, total, size in [(1, first, 2), (2, second, count)]:
+            body = {"items": {"item": [row] * size}}
+            if total is not None:
+                body["totalCount"] = total
+            reply(ROUTE, body)
+            query = client.get_coastal_ferry_routes(page_no=page, num_of_rows=2, pagination=pagination)
+            if page == 2 and not valid:
+                with pytest.raises(KricServerError):
+                    await query
+                assert not pagination.complete
+            else:
+                rows = await query
+                assert type(rows) is tuple and len(rows) == size
+                assert pagination.complete == (page == 2)
