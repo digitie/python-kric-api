@@ -131,3 +131,20 @@ checksum 보관하고, 항구명 연결의 모호성은 소비자 DB에서 명�
 - CRS가 확인되기 전 `mapCordX`/`mapCordY`의 좌표 변환을 제공하지 않는다.
 - KRIC 응답의 파싱 책임이 소비 서비스에 중복 구현되지 않는다.
 - 공공데이터포털 여객선 API는 KRIC 키와 분리된 client·오류 경계·테스트를 가진다.
+
+## 연안여객선 확장
+
+[공단 개방 목록](https://www.komsa.or.kr/kor/sub07_0207.do)과 공공데이터포털 각 명세를 기준으로 한다.
+각 메서드는 키워드 인자 `page_no=1`, `num_of_rows=100`을 받으며 재시도·자동 순회가 없다.
+
+| 자료 | 메서드와 조건 | 반환 행 |
+|---|---|---|
+| [운항항로](https://www.data.go.kr/data/15142301/openapi.do) | `get_coastal_ferry_routes`, 선택 `route_name` | `CoastalFerryRoute` |
+| [스케줄](https://www.data.go.kr/data/15142302/openapi.do) | `get_coastal_ferry_schedules`, 필수 `schedule_date, vessel_name` | `CoastalFerrySchedule` |
+| [운항상태](https://www.data.go.kr/data/15142304/openapi.do) | `get_coastal_ferry_statuses`, 필수 `schedule_date`, 선택 `vessel_name, departure_time`(HHMM) | `CoastalFerryStatus` |
+| [제원](https://www.data.go.kr/data/15142290/openapi.do) | `get_coastal_ferry_specs`, 필수 `vessel_name` | `CoastalFerrySpec` |
+| [상세 예보](https://www.data.go.kr/data/15144520/openapi.do)·[기본 예보](https://www.data.go.kr/data/15131259/openapi.do) | `get_coastal_ferry_forecasts`, 필수 `forecast_date`, 선택 `vessel_name, port_name, detailed=True`, 상세 전용 `route_category_code`(편도 "1", 순환 "2") | `CoastalFerryForecast` |
+
+상태의 `status_changed_at`은 상태변경시각이다. 실제 도착시각이나 제원의 차량 선적 가능 여부는
+명세에서 확인되지 않았다. 정원은 제원의 `passenger_capacity`, 통제사유는 스케줄과 예보의
+`control_reason_name`에서 읽는다. 예보의 통제·대기·검토 원문은 관측 상태와 분리한다.

@@ -292,3 +292,21 @@ KRIC BS/1/195~199(다대포해수욕장·다대포항·낫개·신장림·장림
 호출은 키 없이 HTTPS 공개 자료만 사용하며 기본1초 간격·재시도0·응답1MiB 상한입니다. 선택 `before_request` 콜백은 KRIC와 연결된 코레일의 각 HTTP 요청 직전에 실행되며 예외를 그대로 전달합니다. 소비자는 수집 소유권을 회수한 뒤 다음 요청을 막을 수 있습니다.
 
 WSL/Docker Python3.12에서 각각291개·live2개 제외·커버리지93.83%, mypy12파일 통과입니다. 별도 실제 공개 조회는 일반323행·KTX74행을 공식 연결 ID로 합쳐358역, 좌표198역을 확인했습니다. 전주·순천·익산·안동의 공식 연결/좌표를 확인했으며 Transport의 DB 저장과 운영 수용은 별도입니다.
+
+## 연안여객선 운항과 내일 예보
+
+```python
+from kric import DataGoKrMaritimeClient
+
+async with DataGoKrMaritimeClient(service_key) as client:
+    routes = await client.get_coastal_ferry_routes()
+    statuses = await client.get_coastal_ferry_statuses(schedule_date=today)
+    schedules = await client.get_coastal_ferry_schedules(schedule_date=today, vessel_name=name)
+    specs = await client.get_coastal_ferry_specs(vessel_name=name)
+    forecasts = await client.get_coastal_ferry_forecasts(forecast_date=tomorrow)
+```
+
+`service_key`는 공공데이터포털 키이며 서비스별 활용 승인이 필요하다.
+날짜는 `date` 또는 YYYYMMDD 문자열이다. 각 호출은 한 페이지의 튜플을 반환한다.
+예보는 상세가 기본이고 `detailed=False`는 기본 예보를 선택한다.
+[호출 조건과 실측 기록](docs/implementation-plan.md#연안여객선-확장)을 참조한다.
