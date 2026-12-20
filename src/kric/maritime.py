@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import date, datetime
 import math
 from typing import Any, TypeVar
@@ -67,6 +68,27 @@ _COASTAL_SCHEDULE_FIELDS = SourceFields(
         "seawy_se_cd", "seawy_se_nm",
     }),
 )
+
+
+class KomsaPagination:
+    """동일 조건으로 첫 페이지부터 수집할 때만 공유하는 건수 검증 상태."""
+
+    def __init__(self) -> None:
+        self._total: int | None = None
+        self._received = 0
+        self.complete = False
+
+    def _record(self, page_no: int, limit: int, count: int, total: int | None) -> None:
+        if self.complete or (page_no - 1) * limit != self._received:
+            raise KricInvalidParameterError("KOMSA 페이지 순서 오류")
+        if self._total is not None and total != self._total:
+            raise KricServerError("KOMSA totalCount 변경 또는 누락")
+        received = self._received + count
+        if total is not None and (received > total or (count < limit and received != total)):
+            raise KricServerError("KOMSA 누적 행 수와 totalCount 불일치")
+        self._total = total
+        self._received = received
+        self.complete = received == total if total is not None else count < limit
 
 
 class DataGoKrMaritimeClient:
@@ -187,6 +209,7 @@ class DataGoKrMaritimeClient:
         vessel_name: str,
         page_no: int = 1,
         num_of_rows: int = 100,
+        pagination: KomsaPagination | None = None,
     ) -> tuple[CoastalFerrySchedule, ...]:
         """KOMSA 연안여객선의 특정 날짜·여객선 운항 스케줄을 조회한다."""
         params = _page_params(page_no, num_of_rows)
@@ -197,24 +220,27 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             COASTAL_SCHEDULE_BASE_URL, "get-oprt-schd-info-v2", params, response_type="dataType"
         )
-        rows = _komsa_page(payload, num_of_rows, page_no)
-        check_schema_drift(rows, _COASTAL_SCHEDULE_FIELDS, endpoint="KOMSA get-oprt-schd-info-v2",
-                           mode=self.schema_drift)
-        return tuple(_parse_coastal_schedule(row) for row in rows)
+        with _komsa_page(payload, num_of_rows, page_no, pagination) as rows:
+            check_schema_drift(rows, _COASTAL_SCHEDULE_FIELDS, endpoint="KOMSA get-oprt-schd-info-v2",
+                               mode=self.schema_drift)
+            return tuple(_parse_coastal_schedule(row) for row in rows)
 
     async def get_coastal_ferry_routes(
         self, *, route_name: str | None = None, page_no: int = 1, num_of_rows: int = 100,
+        pagination: KomsaPagination | None = None,
     ) -> tuple[CoastalFerryRoute, ...]:
         """운항항로 한 페이지를 조회한다."""
         params = _page_params(page_no, num_of_rows)
         if route_name is not None:
             params["nvgSeawyNm"] = _required_text(route_name, "route_name")
-        rows = await self._komsa_items("oprt-rt-info-v3", params)
-        return tuple(_parse_route(row) for row in rows)
+        payload = await self._komsa_payload("oprt-rt-info-v3", params)
+        with _komsa_page(payload, num_of_rows, page_no, pagination) as rows:
+            return tuple(_parse_route(row) for row in rows)
 
     async def get_coastal_ferry_statuses(
         self, *, schedule_date: date | str, vessel_name: str | None = None,
         departure_time: str | None = None, page_no: int = 1, num_of_rows: int = 100,
+        pagination: KomsaPagination | None = None,
     ) -> tuple[CoastalFerryStatus, ...]:
         """출항일자별 운항상태를 조회한다. 기항지별 행을 합치지 않는다."""
         params = _page_params(page_no, num_of_rows)
@@ -227,31 +253,32 @@ class DataGoKrMaritimeClient:
                     or int(clock[:2]) > 23 or int(clock[2:]) > 59):
                 raise KricInvalidParameterError("departure_time은 HHMM 형식이어야 합니다")
             params["sailTm"] = clock
-        rows = await self._komsa_items("ferry-route-info-v4", params)
-        return tuple(_parse_status(row) for row in rows)
+        payload = await self._komsa_payload("ferry-route-info-v4", params)
+        with _komsa_page(payload, num_of_rows, page_no, pagination) as rows:
+            return tuple(_parse_status(row) for row in rows)
 
     async def get_coastal_ferry_specs(
         self, *, vessel_name: str, page_no: int = 1, num_of_rows: int = 100,
+        pagination: KomsaPagination | None = None,
     ) -> tuple[CoastalFerrySpec, ...]:
         """여객선명에 대응하는 제원 목록을 조회한다."""
         params = _page_params(page_no, num_of_rows)
         params["psnshpNm"] = _required_text(vessel_name, "vessel_name")
-        rows = await self._komsa_items("psnshpspec-v3", params)
-        return tuple(_parse_spec(row) for row in rows)
+        payload = await self._komsa_payload("psnshpspec-v3", params)
+        with _komsa_page(payload, num_of_rows, page_no, pagination) as rows:
+            return tuple(_parse_spec(row) for row in rows)
 
-    async def _komsa_items(
-        self, service: str, params: Mapping[str, str],
-    ) -> tuple[Mapping[str, Any], ...]:
-        payload = await self._get(
+    async def _komsa_payload(self, service: str, params: Mapping[str, str]) -> Mapping[str, Any]:
+        return await self._get(
             f"https://apis.data.go.kr/B554035/{service}", f"get-{service}",
             params, response_type="dataType", strict_status=True,
         )
-        return _komsa_page(payload, int(params["numOfRows"]), int(params["pageNo"]))
 
     async def get_coastal_ferry_forecasts(
         self, *, forecast_date: date | str, detailed: bool = True,
         vessel_name: str | None = None, port_name: str | None = None,
         route_category_code: str | None = None, page_no: int = 1, num_of_rows: int = 100,
+        pagination: KomsaPagination | None = None,
     ) -> tuple[CoastalFerryForecast, ...]:
         """내일 운항예보 상세 또는 기본 한 페이지만 요청한다."""
         if not isinstance(detailed, bool):
@@ -273,7 +300,8 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             f"https://apis.data.go.kr/B554035/{service}", operation, params, response_type=None,
         )
-        return tuple(_parse_forecast(row) for row in _komsa_page(payload, num_of_rows, page_no))
+        with _komsa_page(payload, num_of_rows, page_no, pagination) as rows:
+            return tuple(_parse_forecast(row) for row in rows)
 
     async def get_port_calls(self, *, name: str, province: str) -> tuple[PortCall, ...]:
         """이름·시도로 기항지를 조회한다. 잘린 응답은 유일한 결과로 오인하지 않는다.
@@ -324,20 +352,22 @@ class DataGoKrMaritimeClient:
         if not isinstance(payload, Mapping):
             raise KricServerError("data.go.kr maritime JSON response must be an object")
         if response_type is None:
-            return _forecast_payload(payload)
+            return _forecast_payload(payload, params["pageNo"])
+        root = payload.get("response", payload)
         status_code = None
         if strict_status:
-            root = payload.get("response", payload)
             header = root.get("header") if isinstance(root, Mapping) else None
             status_code = header.get("resultCode") if isinstance(header, Mapping) else None
             if isinstance(status_code, bool) or not isinstance(status_code, (str, int)) or not str(status_code).strip():
                 raise KricServerError("KOMSA response has no valid resultCode")
-        if _raise_for_error_envelope(payload):
-            if response_type == "dataType":
-                root = payload.get("response", payload)
-                if not isinstance(root, Mapping):
-                    raise KricServerError("KOMSA 자료 없음 응답 형식 오류")
+        empty = _raise_for_error_envelope(payload)
+        if response_type == "dataType":
+            if not isinstance(root, Mapping):
+                raise KricServerError("KOMSA 응답 형식 오류")
+            _check_page_no(root.get("body"), params["pageNo"])
+            if empty:
                 _check_empty_response(root.get("body"))
+        if empty:
             return {"body": {"items": [], "totalCount": 0}}
         if strict_status and str(status_code).strip() != "200":
             raise KricServerError("KOMSA response has no explicit success status")
@@ -639,7 +669,17 @@ def _check_empty_response(body: Any) -> None:
         raise KricServerError("KOMSA 빈 응답 자료 불일치")
 
 
-def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+def _check_page_no(body: Any, requested: str) -> None:
+    if not isinstance(body, Mapping) or "pageNo" not in body:
+        return
+    echo = body["pageNo"]
+    if type(echo) is int:
+        echo = str(echo)
+    if not isinstance(echo, str) or echo.lstrip("0") != requested:
+        raise KricServerError("KOMSA 응답 pageNo 불일치")
+
+
+def _forecast_payload(payload: Mapping[str, Any], page_no: str) -> Mapping[str, Any]:
     """예보 전용 코드와 dataList를 공통 목록 형식으로 바꾼다."""
     root = payload.get("response", payload)
     header = root.get("header") if isinstance(root, Mapping) else None
@@ -649,6 +689,7 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     if code in ("22", "23", "117"):
         raise KricRateLimitError("KOMSA 예보 호출 한도 초과")
     if code == "SC001":
+        _check_page_no(root.get("body"), page_no)
         _check_empty_response(root.get("body"))
         return {"body": {"totalCount": 0}}
     if code in ("20", "30", "31", "FA001"):
@@ -660,16 +701,22 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     body = root.get("body")
     if not isinstance(body, Mapping) or "dataList" not in body:
         raise KricServerError("KOMSA 예보 dataList 누락")
+    _check_page_no(body, page_no)
     return {"body": {"items": {"item": body["dataList"]},
                      **({"totalCount": body["totalCount"]} if "totalCount" in body else {})}}
 
 
-def _komsa_page(payload: Mapping[str, Any], limit: int, page_no: int) -> tuple[Mapping[str, Any], ...]:
+@contextmanager
+def _komsa_page(
+    payload: Mapping[str, Any], limit: int, page_no: int, pagination: KomsaPagination | None,
+) -> Iterator[tuple[Mapping[str, Any], ...]]:
+    """스키마 검사와 모든 행의 모델 변환이 성공한 뒤에만 페이지를 기록한다."""
     rows = _extract_items_or_empty(payload)
     root = payload.get("response")
     body = (root if isinstance(root, Mapping) else payload)["body"]
     if len(rows) > limit:
         raise KricServerError("KOMSA 요청 행 수 초과")
+    total = None
     if "totalCount" in body:
         total = body["totalCount"]
         if isinstance(total, str) and total.isascii() and total.isdecimal():
@@ -677,9 +724,14 @@ def _komsa_page(payload: Mapping[str, Any], limit: int, page_no: int) -> tuple[M
                 total = int(total)
             except ValueError:
                 raise KricServerError("KOMSA 전체 건수 범위 오류") from None
-        if type(total) is not int or total < 0 or (rows and total < (page_no - 1) * limit + len(rows)):
+        if type(total) is not int or total < 0:
             raise KricServerError("KOMSA 전체 건수 오류")
-    return rows
+        expected = min(limit, max(0, total - (page_no - 1) * limit))
+        if len(rows) != expected:
+            raise KricServerError("KOMSA 페이지 행 수가 전체 건수와 일치하지 않습니다")
+    yield rows
+    if pagination is not None:
+        pagination._record(page_no, limit, len(rows), total)
 
 
 def _komsa_row(row: Mapping[str, Any], *required: str, codes: tuple[str, ...] = ()) -> dict[str, str | None]:
