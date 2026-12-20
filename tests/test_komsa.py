@@ -132,6 +132,12 @@ async def test_forecast_protocol(detailed):
     "path,code,body,error",
     [
         (ROUTE, "153", None, None),
+        (ROUTE, "153", {"items": {"item": []}, "totalCount": "0"}, None),
+        (ROUTE, "153", {"items": {"item": [{}]}}, KricServerError),
+        (ROUTE, "153", {"totalCount": 1}, KricServerError),
+        (ROUTE, "153", {"totalCount": False}, KricServerError),
+        (ROUTE, "153", {"dataList": [{}]}, KricServerError),
+        (DETAIL, "SC001", {"items": {"item": [{}]}}, KricServerError),
         (DETAIL, "SC001", None, None),
         (DETAIL, "SC001", {"totalCount": "0", "dataList": []}, None),
         (DETAIL, "SC001", {"totalCount": False}, KricServerError),
@@ -218,6 +224,26 @@ async def test_komsa_page(path, total, size):
         query = (client.get_coastal_ferry_routes(num_of_rows=1) if path == ROUTE else
                  client.get_coastal_ferry_forecasts(forecast_date="20261221", num_of_rows=1))
         if total == "2" and size == 1:
+            assert len(await query) == 1
+        else:
+            with pytest.raises(KricServerError):
+                await query
+
+
+@respx.mock
+@pytest.mark.parametrize("path", [ROUTE, DETAIL])
+@pytest.mark.parametrize("total", [1, "2"])
+async def test_offset_bounds(path, total):
+    if path == ROUTE:
+        row = dict(lcns_seawy_cd="001", nvg_seawy_cd="002", nvg_seawy_nm="가-나")
+        reply(path, {"items": {"item": [row]}, "totalCount": total})
+    else:
+        row = dict(ilja="20261221", chtm="0730", ygcd="001", ygnm="가상호")
+        reply(path, {"dataList": [row], "totalCount": total}, "SC000")
+    async with DataGoKrMaritimeClient("비공개") as client:
+        query = (client.get_coastal_ferry_routes(page_no=2, num_of_rows=1) if path == ROUTE else
+                 client.get_coastal_ferry_forecasts(forecast_date="20261221", page_no=2, num_of_rows=1))
+        if total == "2":
             assert len(await query) == 1
         else:
             with pytest.raises(KricServerError):
