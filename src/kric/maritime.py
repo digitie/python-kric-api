@@ -677,8 +677,11 @@ def _komsa_page(payload: Mapping[str, Any], limit: int, page_no: int) -> tuple[M
                 total = int(total)
             except ValueError:
                 raise KricServerError("KOMSA 전체 건수 범위 오류") from None
-        if type(total) is not int or total < 0 or (rows and total < (page_no - 1) * limit + len(rows)):
+        if type(total) is not int or total < 0:
             raise KricServerError("KOMSA 전체 건수 오류")
+        expected = min(limit, max(0, total - (page_no - 1) * limit))
+        if len(rows) != expected:
+            raise KricServerError("KOMSA 페이지 행 수가 전체 건수와 일치하지 않습니다")
     return rows
 
 

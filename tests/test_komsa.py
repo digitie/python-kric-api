@@ -248,3 +248,30 @@ async def test_offset_bounds(path, total):
         else:
             with pytest.raises(KricServerError):
                 await query
+
+
+@respx.mock
+@pytest.mark.parametrize("path", [ROUTE, DETAIL])
+@pytest.mark.parametrize("page,limit,total,count,valid", [
+    (1, 100, 200, 1, False),
+    (1, 100, 2, 1, False),
+    (2, 3, "5", 1, False),
+    (2, 3, "5", 2, True),
+    (2, 3, 6, 3, True),
+    (1, 3, 8, 3, True),
+])
+async def test_incomplete_komsa_page_never_looks_like_the_last_page(path, page, limit, total, count, valid):
+    if path == ROUTE:
+        row = dict(lcns_seawy_cd="001", nvg_seawy_cd="002", nvg_seawy_nm="가-나")
+        reply(path, {"items": {"item": [row] * count}, "totalCount": total})
+    else:
+        row = dict(ilja="20261221", chtm="0730", ygcd="001", ygnm="가상호")
+        reply(path, {"dataList": [row] * count, "totalCount": total}, "SC000")
+    async with DataGoKrMaritimeClient("비공개") as client:
+        query = (client.get_coastal_ferry_routes(page_no=page, num_of_rows=limit) if path == ROUTE else
+                 client.get_coastal_ferry_forecasts(forecast_date="20261221", page_no=page, num_of_rows=limit))
+        if valid:
+            assert len(await query) == count
+        else:
+            with pytest.raises(KricServerError):
+                await query
