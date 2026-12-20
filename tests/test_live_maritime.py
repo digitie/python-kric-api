@@ -38,3 +38,20 @@ async def test_maritime_api_accepts_the_configured_data_go_service_key():
         row.schedule_date and row.departure_time and row.vessel_code and row.vessel_name
         for row in schedules
     )
+
+
+@pytest.mark.skipif(
+    os.getenv("DATA_GO_KR_LIVE_MARITIME") != "1",
+    reason="DATA_GO_KR_LIVE_MARITIME=1일 때만 공공데이터포털 여객선 live 검증을 실행합니다.",
+)
+async def test_maritime_reference_endpoints_live():
+    key = os.getenv("DATA_GO_KR_SERVICE_KEY")
+    if not key:
+        pytest.skip("DATA_GO_KR_SERVICE_KEY가 필요합니다.")
+
+    async with DataGoKrMaritimeClient(key, timeout=60) as client:
+        terminals = await client.get_ferry_terminals(num_of_rows=5)
+        ship_types = await client.get_ferry_ship_types(num_of_rows=5)
+
+    assert terminals
+    assert ship_types

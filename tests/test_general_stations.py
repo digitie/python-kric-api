@@ -8,7 +8,7 @@ import pytest
 import respx
 
 from kric import KricGeneralStationClient, parse_kric_directory_page
-from kric.exceptions import KricAuthError, KricNetworkError, KricRateLimitError, KricServerError
+from kric.exceptions import KricAuthError, KricInvalidParameterError, KricNetworkError, KricRateLimitError, KricServerError
 from kric.general_stations import KricDirectoryPage, KricDirectoryRow
 from kric.korail_public import KorailStationGuide
 
@@ -54,7 +54,7 @@ def test_broken_page_never_becomes_a_partial_success(change):
 
 @pytest.mark.parametrize("page", [True, 0, 101, "1"])
 def test_invalid_page_is_rejected(page):
-    with pytest.raises(ValueError): parse_kric_directory_page(html(), kind="general", page=page)
+    with pytest.raises(KricInvalidParameterError): parse_kric_directory_page(html(), kind="general", page=page)
 
 
 def test_no_detail_link_preserves_the_directory_row():
@@ -83,7 +83,7 @@ async def test_bounded_http_encoding_network_and_page_parameters(monkeypatch):
             assert route.call_count == 2
             assert route.calls[0].request.url.params["q_train_type_cd"] == "A020240002"
             assert route.calls[0].request.url.params["pageNo"] == "1"
-            with pytest.raises(ValueError): await client.get_page(kind="invalid")
+            with pytest.raises(KricInvalidParameterError): await client.get_page(kind="invalid")
         route.mock(return_value=httpx.Response(200, content=b'\xff'))
         async with KricGeneralStationClient() as client:
             with pytest.raises(KricServerError): await client.get_page(kind="general")

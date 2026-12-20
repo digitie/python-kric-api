@@ -16,7 +16,13 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
-from .exceptions import KricAuthError, KricNetworkError, KricRateLimitError, KricServerError
+from .exceptions import (
+    KricAuthError,
+    KricInvalidParameterError,
+    KricNetworkError,
+    KricRateLimitError,
+    KricServerError,
+)
 from .korail_public import GuideKind, KorailPublicClient, KorailStationGuide
 
 DirectoryKind = Literal["general", "ktx"]
@@ -95,7 +101,7 @@ class _DirectoryParser(HTMLParser):
 def parse_kric_directory_page(html: str, *, kind: DirectoryKind, page: int,
                               schema_drift: SchemaDriftMode = "raise") -> KricDirectoryPage:
     if kind not in _KINDS or type(page) is not int or not 1 <= page <= 100:
-        raise ValueError("KRIC directory kind/page is invalid")
+        raise KricInvalidParameterError("KRIC directory kind/page is invalid")
     parser = _DirectoryParser(); parser.feed(html)
     found = re.findall(r"총\s*([\d,]+)\s*건\s*\(현재\s*(\d+)\s*페이지\s*/\s*(\d+)\s*페이지\)", " ".join(parser.text))
     if len(found) != 1: raise KricServerError("KRIC directory count receipt is missing")
@@ -141,6 +147,8 @@ class KricGeneralStationClient:
     def __init__(self, *, timeout: float = 30, before_request: Callable[[], None] | None = None,
                  schema_drift: SchemaDriftMode = "raise") -> None:
         self.schema_drift = validate_schema_drift_mode(schema_drift)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise KricInvalidParameterError("timeout must be a positive finite number")
         self._before_request = before_request
         self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, event_hooks={"request": [self._guard]})
         self._timeout = timeout
@@ -157,7 +165,7 @@ class KricGeneralStationClient:
 
     async def get_page(self, *, kind: DirectoryKind, page: int = 1) -> KricDirectoryPage:
         if kind not in _KINDS or type(page) is not int or not 1 <= page <= 100:
-            raise ValueError("KRIC directory kind/page is invalid")
+            raise KricInvalidParameterError("KRIC directory kind/page is invalid")
         async with self._lock:
             if self._last is not None: await asyncio.sleep(max(0, 1 - (monotonic() - self._last)))
             try:

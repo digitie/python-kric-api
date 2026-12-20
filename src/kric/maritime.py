@@ -219,22 +219,28 @@ class DataGoKrMaritimeClient:
     ) -> Mapping[str, Any]:
         request_params = {"serviceKey": self.service_key, response_type: "JSON", **params}
         try:
-            response = await self._client.get(
-                f"{base_url}/{operation}", params=request_params, follow_redirects=False
-            )
-        except httpx.HTTPError as exc:
-            raise KricNetworkError("data.go.kr maritime request failed") from exc
-        if response.status_code in (401, 403):
-            raise KricAuthError(f"data.go.kr maritime request denied: HTTP {response.status_code}")
-        if response.status_code == 429:
-            raise KricRateLimitError("data.go.kr maritime request rate limited: HTTP 429")
-        if 300 <= response.status_code < 400:
-            raise KricServerError(f"data.go.kr maritime redirect denied: HTTP {response.status_code}")
-        if response.status_code >= 400:
-            raise KricServerError(f"data.go.kr maritime request failed: HTTP {response.status_code}")
+            async with self._client.stream(
+                "GET", f"{base_url}/{operation}", params=request_params, follow_redirects=False
+            ) as response:
+                if response.status_code in (401, 403):
+                    raise KricAuthError(f"data.go.kr maritime request denied: HTTP {response.status_code}")
+                if response.status_code == 429:
+                    raise KricRateLimitError("data.go.kr maritime request rate limited: HTTP 429")
+                if 300 <= response.status_code < 400:
+                    raise KricServerError(f"data.go.kr maritime redirect denied: HTTP {response.status_code}")
+                if response.status_code >= 400:
+                    raise KricServerError(f"data.go.kr maritime request failed: HTTP {response.status_code}")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > 10 * 1024 * 1024:
+                        raise KricServerError("data.go.kr maritime response exceeds maximum allowed size")
+        except httpx.HTTPError:
+            raise KricNetworkError("data.go.kr maritime request failed") from None
         try:
-            payload = response.json()
-        except ValueError as exc:
+            import json
+            payload = json.loads(content)
+        except (ValueError, UnicodeError) as exc:
             raise KricServerError("data.go.kr maritime response is not JSON") from exc
         if not isinstance(payload, Mapping):
             raise KricServerError("data.go.kr maritime JSON response must be an object")
@@ -419,10 +425,13 @@ def _empty_or_invalid(body: Mapping[str, Any], *, allow_empty_with_total: bool =
     if total is None:
         raise KricServerError("data.go.kr maritime empty response must contain totalCount")
     try:
-        if int(str(total)) > 0 and not allow_empty_with_total:
-            raise KricServerError("data.go.kr maritime response has a positive count without items")
+        count = int(str(total))
     except ValueError as exc:
         raise KricServerError("data.go.kr maritime response totalCount must be an integer") from exc
+    if count < 0:
+        raise KricServerError("data.go.kr maritime response totalCount must not be negative")
+    if count > 0 and not allow_empty_with_total:
+        raise KricServerError("data.go.kr maritime response has a positive count without items")
     return ()
 
 
