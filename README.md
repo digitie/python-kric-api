@@ -309,6 +309,7 @@ async with DataGoKrMaritimeClient(service_key) as client:
 `service_key`는 공공데이터포털 키이며 서비스별 활용 승인이 필요하다.
 날짜는 `date` 또는 YYYYMMDD 문자열이다. 각 호출은 한 페이지의 튜플을 반환한다.
 예보는 상세가 기본이고 `detailed=False`는 기본 예보를 선택한다.
-항로·상태·제원·예보는 요청 행 수를 넘거나 제공된 전체 건수가 반환 행보다 작으면 `KricServerError`를 낸다.
+항로·상태·제원·스케줄·예보는 요청 행 수를 넘거나 현재 페이지 마지막 행의 위치가 전체 건수를 초과하면 `KricServerError`를 낸다.
+자료 없음(153·SC001)과 함께 양수 건수나 실제 항목을 받으면 빈 목록으로 처리하지 않고 오류를 알린다.
 두 예보의 선택 코드도 문자열로 보존하며 숫자에서 선행 0을 추정하지 않는다.
 [호출 조건과 실측 기록](docs/implementation-plan.md#연안여객선-확장)을 참조한다.

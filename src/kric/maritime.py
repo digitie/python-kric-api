@@ -197,7 +197,7 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             COASTAL_SCHEDULE_BASE_URL, "get-oprt-schd-info-v2", params, response_type="dataType"
         )
-        rows = _extract_items_or_empty(payload)
+        rows = _komsa_page(payload, num_of_rows, page_no)
         check_schema_drift(rows, _COASTAL_SCHEDULE_FIELDS, endpoint="KOMSA get-oprt-schd-info-v2",
                            mode=self.schema_drift)
         return tuple(_parse_coastal_schedule(row) for row in rows)
@@ -246,7 +246,7 @@ class DataGoKrMaritimeClient:
             f"https://apis.data.go.kr/B554035/{service}", f"get-{service}",
             params, response_type="dataType", strict_status=True,
         )
-        return _komsa_page(payload, int(params["numOfRows"]))
+        return _komsa_page(payload, int(params["numOfRows"]), int(params["pageNo"]))
 
     async def get_coastal_ferry_forecasts(
         self, *, forecast_date: date | str, detailed: bool = True,
@@ -273,7 +273,7 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             f"https://apis.data.go.kr/B554035/{service}", operation, params, response_type=None,
         )
-        return tuple(_parse_forecast(row) for row in _komsa_page(payload, num_of_rows))
+        return tuple(_parse_forecast(row) for row in _komsa_page(payload, num_of_rows, page_no))
 
     async def get_port_calls(self, *, name: str, province: str) -> tuple[PortCall, ...]:
         """이름·시도로 기항지를 조회한다. 잘린 응답은 유일한 결과로 오인하지 않는다.
@@ -333,6 +333,11 @@ class DataGoKrMaritimeClient:
             if isinstance(status_code, bool) or not isinstance(status_code, (str, int)) or not str(status_code).strip():
                 raise KricServerError("KOMSA response has no valid resultCode")
         if _raise_for_error_envelope(payload):
+            if response_type == "dataType":
+                root = payload.get("response", payload)
+                if not isinstance(root, Mapping):
+                    raise KricServerError("KOMSA 자료 없음 응답 형식 오류")
+                _check_empty_response(root.get("body"))
             return {"body": {"items": [], "totalCount": 0}}
         if strict_status and str(status_code).strip() != "200":
             raise KricServerError("KOMSA response has no explicit success status")
@@ -616,6 +621,24 @@ def _parse_coastal_schedule(row: Mapping[str, Any]) -> CoastalFerrySchedule:
     )
 
 
+def _check_empty_response(body: Any) -> None:
+    """명시적 자료 없음과 모순되는 건수·행을 빈 페이지로 버리지 않는다."""
+    if body is None:
+        return
+    if not isinstance(body, Mapping):
+        raise KricServerError("KOMSA 빈 응답 형식 오류")
+    total = body.get("totalCount", 0)
+    if (type(total) is not int or total != 0) and total != "0":
+        raise KricServerError("KOMSA 빈 응답 건수 불일치")
+    items = body.get("items")
+    if isinstance(items, Mapping):
+        if set(items) - {"item"}:
+            raise KricServerError("KOMSA 빈 응답 목록 형식 오류")
+        items = items.get("item")
+    if any(value not in (None, [], "") for value in (items, body.get("item"), body.get("dataList"))):
+        raise KricServerError("KOMSA 빈 응답 자료 불일치")
+
+
 def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     """예보 전용 코드와 dataList를 공통 목록 형식으로 바꾼다."""
     root = payload.get("response", payload)
@@ -626,15 +649,7 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     if code in ("22", "23", "117"):
         raise KricRateLimitError("KOMSA 예보 호출 한도 초과")
     if code == "SC001":
-        empty = root.get("body")
-        if empty is not None:
-            if not isinstance(empty, Mapping):
-                raise KricServerError("KOMSA 예보 빈 응답 형식 오류")
-            total = empty.get("totalCount", 0)
-            if (type(total) is not int or total != 0) and total != "0":
-                raise KricServerError("KOMSA 예보 빈 응답 건수 불일치")
-            if empty.get("dataList") not in (None, [], ""):
-                raise KricServerError("KOMSA 예보 빈 응답 자료 불일치")
+        _check_empty_response(root.get("body"))
         return {"body": {"totalCount": 0}}
     if code in ("20", "30", "31", "FA001"):
         raise KricAuthError("KOMSA 예보 인증 실패")
@@ -649,7 +664,7 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
                      **({"totalCount": body["totalCount"]} if "totalCount" in body else {})}}
 
 
-def _komsa_page(payload: Mapping[str, Any], limit: int) -> tuple[Mapping[str, Any], ...]:
+def _komsa_page(payload: Mapping[str, Any], limit: int, page_no: int) -> tuple[Mapping[str, Any], ...]:
     rows = _extract_items_or_empty(payload)
     root = payload.get("response")
     body = (root if isinstance(root, Mapping) else payload)["body"]
@@ -662,7 +677,7 @@ def _komsa_page(payload: Mapping[str, Any], limit: int) -> tuple[Mapping[str, An
                 total = int(total)
             except ValueError:
                 raise KricServerError("KOMSA 전체 건수 범위 오류") from None
-        if type(total) is not int or total < len(rows):
+        if type(total) is not int or total < 0 or (rows and total < (page_no - 1) * limit + len(rows)):
             raise KricServerError("KOMSA 전체 건수 오류")
     return rows
 
