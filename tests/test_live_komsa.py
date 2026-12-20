@@ -21,16 +21,27 @@ pytestmark = [
 async def test_live_route_status_schedule():
     today = datetime.now(ZoneInfo("Asia/Seoul")).date()
     async with DataGoKrMaritimeClient(os.environ["DATA_GO_KR_SERVICE_KEY"]) as client:
-        routes = await client.get_coastal_ferry_routes(num_of_rows=5)
         statuses = await client.get_coastal_ferry_statuses(schedule_date=today, num_of_rows=5)
-        assert routes and statuses
+        assert statuses
         first = statuses[0]
+        assert first.operating_route_name
+        routes = await client.get_coastal_ferry_routes(route_name=first.operating_route_name)
+        assert any(
+            r.licensed_route_code == first.licensed_route_code
+            and r.operating_route_code == first.operating_route_code
+            for r in routes
+        )
         schedules = await client.get_coastal_ferry_schedules(
-            schedule_date=today, vessel_name=first.vessel_name, num_of_rows=100,
+            schedule_date=today,
+            vessel_name=first.vessel_name,
+            num_of_rows=100,
         )
         matched = [
-            s for s in schedules if (
-                s.vessel_code == first.vessel_code and s.departure_time == first.departure_time
+            s
+            for s in schedules
+            if (
+                s.vessel_code == first.vessel_code
+                and s.departure_time == first.departure_time
                 and s.licensed_route_code == first.licensed_route_code
                 and s.operating_route_code == first.operating_route_code
                 and s.schedule_date == first.schedule_date
@@ -52,7 +63,9 @@ async def test_live_spec_or_forecast(dataset):
                 )
             else:
                 rows = await client.get_coastal_ferry_forecasts(
-                    forecast_date=tomorrow, detailed=dataset == "15144520", num_of_rows=2,
+                    forecast_date=tomorrow,
+                    detailed=dataset == "15144520",
+                    num_of_rows=2,
                 )
         except KricAuthError:
             pytest.skip(f"{dataset} 접근 거부로 성공 응답 미확인")

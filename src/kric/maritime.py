@@ -467,7 +467,8 @@ def _raise_for_error_envelope(payload: Mapping[str, Any]) -> bool:
             return False
         if code == "153":
             return True
-        message = str(header.get("resultMsg") or "data.go.kr maritime API returned an error")
+        # 원문 메시지에는 인증 URL이 포함될 수 있으므로 예외에 싣지 않는다.
+        message = "data.go.kr maritime API returned an error"
         if code in {"20", "30", "31"}:
             raise KricAuthError(message)
         if code in {"22", "23", "117"}:
@@ -622,9 +623,11 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     if not isinstance(header, Mapping):
         raise KricServerError("KOMSA 예보 응답 헤더 없음")
     code = str(header.get("resultCode")).strip()
+    if code in ("22", "23", "117"):
+        raise KricRateLimitError("KOMSA 예보 호출 한도 초과")
     if code == "SC001":
         return {"body": {"totalCount": 0}}
-    if code == "FA001":
+    if code in ("20", "30", "31", "FA001"):
         raise KricAuthError("KOMSA 예보 인증 실패")
     if code in ("FA002", "FA003"):
         raise KricInvalidParameterError("KOMSA 예보 요청 인자 오류")
@@ -639,7 +642,7 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
 def _komsa_row(row: Mapping[str, Any], *required: str) -> dict[str, str | None]:
     for key, value in row.items():
         if isinstance(value, (dict, list, bool)) or (
-            key in required and not isinstance(value, str)
+            (key in required or key.endswith("_cd")) and value is not None and not isinstance(value, str)
         ):
             raise KricServerError("KOMSA 응답 식별자 또는 필드 형식 오류")
     raw = as_raw_mapping(row)
@@ -664,7 +667,10 @@ def _parse_route(row: Mapping[str, Any]) -> CoastalFerryRoute:
 
 
 def _parse_status(row: Mapping[str, Any]) -> CoastalFerryStatus:
-    raw = _komsa_row(row, "rlvt_ymd", "sail_tm", "psnshp_cd", "psnshp_nm", "nvg_stts_cd")
+    raw = _komsa_row(
+        row, "rlvt_ymd", "sail_tm", "psnshp_cd", "psnshp_nm", "nvg_stts_cd",
+        "lcns_seawy_cd", "nvg_seawy_cd",
+    )
     return CoastalFerryStatus(
         schedule_date=raw.get("rlvt_ymd"),
         departure_time=raw.get("sail_tm"),
