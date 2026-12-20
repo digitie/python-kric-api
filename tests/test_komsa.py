@@ -178,3 +178,42 @@ async def test_validation_before_request():
             await client.get_coastal_ferry_forecasts(
                 forecast_date="20261221", detailed=False, route_category_code="2"
             )
+
+
+@respx.mock
+@pytest.mark.parametrize("detailed", [True, False])
+@pytest.mark.parametrize("field", ["jbcd", "mhcd", "uhcd", "chjc", "uhgb", "tjsu", "busu", "wdsu", "uhbh", "hrgb"])
+async def test_forecast_codes(detailed, field):
+    row = dict(ilja="20261221", chtm="0730", ygcd="001", ygnm="가상호")
+    path = DETAIL if detailed else BASIC
+    async with DataGoKrMaritimeClient("비공개") as client:
+        for value in ("003", None, 3):
+            reply(path, {"dataList": [dict(row, **{field: value})]}, "SC000")
+            query = client.get_coastal_ferry_forecasts(forecast_date="20261221", detailed=detailed)
+            if value == 3:
+                with pytest.raises(KricServerError):
+                    await query
+            else:
+                (item,) = await query
+                assert item.raw[field] == value
+
+
+@respx.mock
+@pytest.mark.parametrize("path", [ROUTE, DETAIL])
+@pytest.mark.parametrize("total,size", [(0, 1), (-1, 1), (1.5, 1), (True, 1), (None, 1),
+                                        ("1_0", 1), ("2", 2), ("2", 1)])
+async def test_komsa_page(path, total, size):
+    if path == ROUTE:
+        row = dict(lcns_seawy_cd="001", nvg_seawy_cd="002", nvg_seawy_nm="가-나")
+        reply(path, {"items": {"item": [row] * size}, "totalCount": total})
+    else:
+        row = dict(ilja="20261221", chtm="0730", ygcd="001", ygnm="가상호")
+        reply(path, {"dataList": [row] * size, "totalCount": total}, "SC000")
+    async with DataGoKrMaritimeClient("비공개") as client:
+        query = (client.get_coastal_ferry_routes(num_of_rows=1) if path == ROUTE else
+                 client.get_coastal_ferry_forecasts(forecast_date="20261221", num_of_rows=1))
+        if total == "2" and size == 1:
+            assert len(await query) == 1
+        else:
+            with pytest.raises(KricServerError):
+                await query

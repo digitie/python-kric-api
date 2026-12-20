@@ -246,7 +246,7 @@ class DataGoKrMaritimeClient:
             f"https://apis.data.go.kr/B554035/{service}", f"get-{service}",
             params, response_type="dataType", strict_status=True,
         )
-        return _extract_items_or_empty(payload)
+        return _komsa_page(payload, int(params["numOfRows"]))
 
     async def get_coastal_ferry_forecasts(
         self, *, forecast_date: date | str, detailed: bool = True,
@@ -273,7 +273,7 @@ class DataGoKrMaritimeClient:
         payload = await self._get(
             f"https://apis.data.go.kr/B554035/{service}", operation, params, response_type=None,
         )
-        return tuple(_parse_forecast(row) for row in _extract_items_or_empty(payload))
+        return tuple(_parse_forecast(row) for row in _komsa_page(payload, num_of_rows))
 
     async def get_port_calls(self, *, name: str, province: str) -> tuple[PortCall, ...]:
         """이름·시도로 기항지를 조회한다. 잘린 응답은 유일한 결과로 오인하지 않는다.
@@ -636,13 +636,32 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     body = root.get("body")
     if not isinstance(body, Mapping) or "dataList" not in body:
         raise KricServerError("KOMSA 예보 dataList 누락")
-    return {"body": {"items": {"item": body["dataList"]}, "totalCount": body.get("totalCount")}}
+    return {"body": {"items": {"item": body["dataList"]},
+                     **({"totalCount": body["totalCount"]} if "totalCount" in body else {})}}
 
 
-def _komsa_row(row: Mapping[str, Any], *required: str) -> dict[str, str | None]:
+def _komsa_page(payload: Mapping[str, Any], limit: int) -> tuple[Mapping[str, Any], ...]:
+    rows = _extract_items_or_empty(payload)
+    root = payload.get("response")
+    body = (root if isinstance(root, Mapping) else payload)["body"]
+    if len(rows) > limit:
+        raise KricServerError("KOMSA 요청 행 수 초과")
+    if "totalCount" in body:
+        total = body["totalCount"]
+        if isinstance(total, str) and total.isascii() and total.isdecimal():
+            try:
+                total = int(total)
+            except ValueError:
+                raise KricServerError("KOMSA 전체 건수 범위 오류") from None
+        if type(total) is not int or total < len(rows):
+            raise KricServerError("KOMSA 전체 건수 오류")
+    return rows
+
+
+def _komsa_row(row: Mapping[str, Any], *required: str, codes: tuple[str, ...] = ()) -> dict[str, str | None]:
     for key, value in row.items():
         if isinstance(value, (dict, list, bool)) or (
-            (key in required or key.endswith("_cd")) and value is not None and not isinstance(value, str)
+            (key in required or key in codes or key.endswith("_cd")) and value is not None and not isinstance(value, str)
         ):
             raise KricServerError("KOMSA 응답 식별자 또는 필드 형식 오류")
     raw = as_raw_mapping(row)
@@ -714,7 +733,10 @@ def _parse_spec(row: Mapping[str, Any]) -> CoastalFerrySpec:
 
 
 def _parse_forecast(row: Mapping[str, Any]) -> CoastalFerryForecast:
-    raw = _komsa_row(row, "ilja", "chtm", "ygcd", "ygnm")
+    raw = _komsa_row(
+        row, "ilja", "chtm", "ygcd", "ygnm",
+        codes=("jbcd", "mhcd", "uhcd", "chjc", "uhgb", "tjsu", "busu", "wdsu", "uhbh", "hrgb"),
+    )
     return CoastalFerryForecast(
         forecast_date=raw.get("ilja"),
         departure_time=raw.get("chtm"),
