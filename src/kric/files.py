@@ -426,9 +426,9 @@ def parse_xlsx_table(
         if not workbook.worksheets:
             raise KricServerError("KRIC public-file workbook has no worksheet")
         sheet = workbook.worksheets[0]
-        if sheet.max_row > max_rows:
+        if sheet.max_row is not None and sheet.max_row > max_rows:
             raise KricServerError("KRIC public-file workbook exceeds max_rows")
-        if sheet.max_column > max_columns:
+        if sheet.max_column is not None and sheet.max_column > max_columns:
             raise KricServerError("KRIC public-file workbook exceeds max_columns")
         header_rows = sheet.iter_rows(values_only=True, max_row=1)
         try:
@@ -445,9 +445,16 @@ def parse_xlsx_table(
         for row_index, cells in enumerate(sheet.iter_rows(min_row=2), start=2):
             if row_index > max_rows:
                 raise KricServerError("KRIC public-file workbook exceeds max_rows")
+            if len(cells) > max_columns:
+                raise KricServerError("KRIC public-file workbook exceeds max_columns")
+            if len(cells) > len(normalized_headers):
+                extra = cells[len(normalized_headers):]
+                if any(_cell_value(cell) not in (None, "") for cell in extra):
+                    raise KricServerError("KRIC public-file workbook has a ragged row")
+                cells = cells[:len(normalized_headers)]
             raw_row = {
-                header: _cell_value(cell)
-                for header, cell in zip(normalized_headers, cells, strict=True)
+                header: _cell_value(cells[idx]) if idx < len(cells) else None
+                for idx, header in enumerate(normalized_headers)
             }
             if all(value is None or str(value).strip() == "" for value in raw_row.values()):
                 continue

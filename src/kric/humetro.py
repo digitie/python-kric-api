@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from html.parser import HTMLParser
+import math
 import re
 from typing import Iterator
 
@@ -247,8 +248,8 @@ class HumetroClient:
     def __init__(self, *, timeout: float = 30, client: httpx.AsyncClient | None = None,
                  schema_drift: SchemaDriftMode = "raise") -> None:
         self.schema_drift = validate_schema_drift_mode(schema_drift)
-        if timeout <= 0:
-            raise KricInvalidParameterError("timeout must be positive")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise KricInvalidParameterError("timeout must be a positive finite number")
         self._client = client or httpx.AsyncClient(timeout=timeout)
         self._owns_client = client is None
 

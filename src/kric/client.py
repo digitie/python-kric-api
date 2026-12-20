@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
+import math
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -38,6 +41,7 @@ from .parse import (
 )
 
 BASE_URL = "https://openapi.kric.go.kr/openapi"
+_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
 
 class KricClient:
@@ -56,11 +60,14 @@ class KricClient:
         key = service_key.strip()
         if not key:
             raise KricInvalidParameterError("service_key must not be blank")
-        if timeout <= 0:
-            raise KricInvalidParameterError("timeout must be positive")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise KricInvalidParameterError("timeout must be a positive finite number")
+        parsed_base = urlsplit(base_url.strip())
+        if parsed_base.scheme != "https" or not parsed_base.netloc:
+            raise KricInvalidParameterError("base_url must use https")
         self.service_key = key
-        self.base_url = base_url.rstrip("/")
-        self._client = client or httpx.AsyncClient(timeout=timeout)
+        self.base_url = base_url.strip().rstrip("/")
+        self._client = client or httpx.AsyncClient(timeout=timeout, follow_redirects=False)
         self._owns_client = client is None
 
     async def __aenter__(self) -> "KricClient":
@@ -141,18 +148,27 @@ class KricClient:
     async def _get(self, operation: str, params: Mapping[str, str]) -> Mapping[str, Any]:
         request_params = {"serviceKey": self.service_key, "format": "json", **params}
         try:
-            response = await self._client.get(f"{self.base_url}/{operation}", params=request_params)
-        except httpx.HTTPError as exc:
-            raise KricNetworkError("KRIC request failed") from exc
-        if response.status_code in (401, 403):
-            raise KricAuthError(f"KRIC request denied: HTTP {response.status_code}")
-        if response.status_code == 429:
-            raise KricRateLimitError("KRIC request rate limited: HTTP 429")
-        if response.status_code >= 400:
-            raise KricServerError(f"KRIC request failed: HTTP {response.status_code}")
+            async with self._client.stream(
+                "GET", f"{self.base_url}/{operation}", params=request_params, follow_redirects=False
+            ) as response:
+                if response.status_code in (401, 403):
+                    raise KricAuthError(f"KRIC request denied: HTTP {response.status_code}")
+                if response.status_code == 429:
+                    raise KricRateLimitError("KRIC request rate limited: HTTP 429")
+                if 300 <= response.status_code < 400:
+                    raise KricServerError(f"KRIC redirect denied: HTTP {response.status_code}")
+                if response.status_code >= 400:
+                    raise KricServerError(f"KRIC request failed: HTTP {response.status_code}")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > _MAX_RESPONSE_BYTES:
+                        raise KricServerError("KRIC response exceeds maximum allowed size")
+        except httpx.HTTPError:
+            raise KricNetworkError("KRIC request failed") from None
         try:
-            payload = response.json()
-        except ValueError as exc:
+            payload = json.loads(content)
+        except (ValueError, UnicodeError) as exc:
             raise KricServerError("KRIC response is not JSON") from exc
         if not isinstance(payload, Mapping):
             raise KricServerError("KRIC JSON response must be an object")

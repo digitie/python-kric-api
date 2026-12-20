@@ -252,7 +252,10 @@ def _bucket_name(value: str) -> str:
 def _prefix(value: str) -> str:
     if not isinstance(value, str):
         raise KricInvalidParameterError("RustFS prefix must be a string")
-    return value.strip().strip("/")
+    prefix = value.strip().strip("/")
+    if prefix and ".." in prefix.split("/"):
+        raise KricInvalidParameterError("RustFS prefix must not contain '..' segments")
+    return prefix
 
 
 def _object_key(value: str) -> str:
