@@ -626,6 +626,15 @@ def _forecast_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     if code in ("22", "23", "117"):
         raise KricRateLimitError("KOMSA 예보 호출 한도 초과")
     if code == "SC001":
+        empty = root.get("body")
+        if empty is not None:
+            if not isinstance(empty, Mapping):
+                raise KricServerError("KOMSA 예보 빈 응답 형식 오류")
+            total = empty.get("totalCount", 0)
+            if (type(total) is not int or total != 0) and total != "0":
+                raise KricServerError("KOMSA 예보 빈 응답 건수 불일치")
+            if empty.get("dataList") not in (None, [], ""):
+                raise KricServerError("KOMSA 예보 빈 응답 자료 불일치")
         return {"body": {"totalCount": 0}}
     if code in ("20", "30", "31", "FA001"):
         raise KricAuthError("KOMSA 예보 인증 실패")

@@ -133,6 +133,11 @@ async def test_forecast_protocol(detailed):
     [
         (ROUTE, "153", None, None),
         (DETAIL, "SC001", None, None),
+        (DETAIL, "SC001", {"totalCount": "0", "dataList": []}, None),
+        (DETAIL, "SC001", {"totalCount": False}, KricServerError),
+        (DETAIL, "SC001", {"totalCount": 1, "dataList": [{}]}, KricServerError),
+        (DETAIL, "SC001", {"totalCount": 0, "dataList": [{}]}, KricServerError),
+        (DETAIL, "SC001", {"totalCount": 1}, KricServerError),
         (ROUTE, "117", None, KricRateLimitError),
         (DETAIL, "22", None, KricRateLimitError),
         (DETAIL, "FA001", None, KricAuthError),
