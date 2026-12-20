@@ -2,7 +2,6 @@
 
 from datetime import date
 
-import httpx
 import pytest
 import respx
 
@@ -309,3 +308,45 @@ async def test_route_pagination(first, second, count, valid):
                 rows = await query
                 assert type(rows) is tuple and len(rows) == size
                 assert pagination.complete == (page == 2)
+
+
+@respx.mock
+async def test_route_retry_after_invalid_row():
+    from kric.maritime import KomsaPagination
+
+    pagination = KomsaPagination()
+    row = {"lcns_seawy_cd": "001", "nvg_seawy_cd": "002", "nvg_seawy_nm": "가-나"}
+    async with DataGoKrMaritimeClient("비공개") as client:
+        reply(ROUTE, {"totalCount": 2, "items": {"item": [row, dict(row, nvg_seawy_cd=2)]}})
+        with pytest.raises(KricServerError):
+            await client.get_coastal_ferry_routes(pagination=pagination)
+        assert not pagination.complete
+        reply(ROUTE, {"totalCount": 2, "items": {"item": [row, row]}})
+        assert len(await client.get_coastal_ferry_routes(pagination=pagination)) == 2
+        assert pagination.complete
+
+
+@respx.mock
+@pytest.mark.parametrize("echo", [1, "1", True, 2.0, None, "bad"])
+async def test_route_rejects_wrong_page_number(echo):
+    reply(ROUTE, {"pageNo": echo, "totalCount": 0, "items": []})
+    async with DataGoKrMaritimeClient("비공개") as client:
+        with pytest.raises(KricServerError, match="pageNo"):
+            await client.get_coastal_ferry_routes(page_no=2)
+
+
+@respx.mock
+@pytest.mark.parametrize("code", ["SC000", "SC001"])
+async def test_forecast_checks_wrapped_page_number(code):
+    async with DataGoKrMaritimeClient("비공개") as client:
+        for echo in ("1", 2, "2"):
+            body = {"pageNo": echo, "dataList": [], "totalCount": 0}
+            respx.get(BASE + DETAIL).respond(
+                json={"response": {"header": {"resultCode": code}, "body": body}}
+            )
+            query = client.get_coastal_ferry_forecasts(forecast_date="20261221", page_no=2)
+            if echo == "1":
+                with pytest.raises(KricServerError, match="pageNo"):
+                    await query
+            else:
+                assert await query == ()
