@@ -148,3 +148,18 @@ checksum 보관하고, 항구명 연결의 모호성은 소비자 DB에서 명�
 상태의 `status_changed_at`은 상태변경시각이다. 실제 도착시각이나 제원의 차량 선적 가능 여부는
 명세에서 확인되지 않았다. 정원은 제원의 `passenger_capacity`, 통제사유는 스케줄과 예보의
 `control_reason_name`에서 읽는다. 예보의 통제·대기·검토 원문은 관측 상태와 분리한다.
+
+### 재현과 한계
+
+서비스키는 환경변수 `DATA_GO_KR_SERVICE_KEY`로만 주입한다. 시험용 출력에 요청 URL을 남기지 않는다.
+
+```bash
+python -m pytest -m 'not live' --cov=kric --cov-fail-under=90
+DATA_GO_KR_LIVE_MARITIME=1 python -m pytest -q -s -m live tests/test_live_komsa.py
+```
+
+[실측 기록](journal.md) 기준 15142301·15142302·15142304는 HTTP 200과 본문 200을 확인했다.
+15142290·15144520·15131259는 HTTP 403으로, 승인된 키가 없어서 성공 응답을 모의 검증했다.
+예보는 명세의 `body.dataList`, 자료 없음 `SC001`, 인증 실패 `FA001`을 사용한다.
+성공 시 본문 코드 `200` 또는 `SC000`을 받는 처리는 실측 전 가정이다.
+자료 없음은 빈 튜플, 권한·할당량·응답 형식 오류는 별도 예외다.
