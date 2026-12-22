@@ -224,15 +224,19 @@ class KricFileClient:
         """역사 편의시설 파일 하나(`STATION_AMENITY_DATASETS`)를 받아 읽는다. 저장할 원문도 함께 준다."""
         station_amenity_dataset(dataset_id)
         download = await self.download_dataset(dataset_id=dataset_id)
+        return self.parse_station_amenities(download), download
+
+    def parse_station_amenities(self, download: KricFileDownload) -> StationAmenityFile:
+        """이미 받은 시설 파일을 읽는다. 원문을 먼저 보관하고(`download_dataset_to_rustfs`) 읽을 때 쓴다."""
         return parse_station_amenity_xlsx(
             download.content,
-            dataset_id=dataset_id,
+            dataset_id=download.dataset_id,
             max_compressed_bytes=self.max_download_bytes,
             max_uncompressed_bytes=self.max_uncompressed_bytes,
             max_rows=self.max_rows,
             max_columns=self.max_columns,
             schema_drift=self.schema_drift,
-        ), download
+        )
 
     async def get_nationwide_station_info(self) -> tuple[FileStationInfo, ...]:
         """무인증 전국 도시광역철도 역사정보(XLSX, dataset 1294)를 파싱한다."""
