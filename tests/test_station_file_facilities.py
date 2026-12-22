@@ -64,3 +64,18 @@ def test_words_of_another_column_stay_unknown_and_spaces_are_trimmed():
         "스크린도어 설치유무": "불가능"})
     assert [(state.available, state.source_value) for state in states] == [
         (None, "있음"), (None, "가능"), (False, "X"), (None, "불가능"), (None, None)]
+
+
+@pytest.mark.parametrize(("column", "code", "word_present", "word_absent"), [
+    ("환승역 여부", "transfer", "가능", "불가능"),
+    ("유실물 취급여부", "lost_and_found", "있음", "없음"),
+    ("안전발판 유무", "safety_step", "있음", "없음"),
+    ("스크린도어 설치유무", "screen_door", "있음", "없음"),
+    ("승강장 연결여부", "platform_connection", "있음", "없음"),
+])
+def test_each_column_reads_both_present_and_both_absent_marks(column, code, word_present, word_absent):
+    for value, expected in ((word_present, True), ("O", True), (word_absent, False), ("X", False)):
+        states = {state.code: state.available for state in parse_station_file_facility_states({column: value})}
+        assert states.pop(code) is expected
+        assert set(states.values()) == {None}
+        assert bool(parse_station_file_facilities({column: value})) is expected
