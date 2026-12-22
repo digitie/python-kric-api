@@ -21,7 +21,7 @@ from .exceptions import (
     KricRateLimitError,
     KricServerError,
 )
-from .models import FileStationInfo, KricFileDownload, KricFileTable, StationCodeInfo
+from .models import FileStationInfo, KricFileDownload, KricFileTable, StationCodeInfo, StationFileFacility
 from .storage import RustfsObjectStore, StoredObject
 from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .parse import (
@@ -470,17 +470,33 @@ def parse_xlsx_table(
         workbook.close()
 
 
+# dataset 1294의 시설 열: 코드, 시설명, 열 이름, 있음 표기, 없음 표기. 표기는 2026-12-22 공개 파일 1,108행에 실제로 있던 값이다.
+# O/X는 서울교통공사(환승역 여부 O 107행)와 GTX-A 구성역이 쓴다. 다른 표기(Y/N, 소문자, ○ 등)는 파일에 없어 뜻을 정하지 않는다.
+_STATION_FILE_FACILITIES = (
+    ("transfer", "환승 가능", "환승역 여부", ("가능", "O"), ("불가능", "X")),
+    ("lost_and_found", "유실물 취급", "유실물 취급여부", ("있음", "O"), ("없음", "X")),
+    ("safety_step", "안전발판", "안전발판 유무", ("있음", "O"), ("없음", "X")),
+    ("screen_door", "스크린도어", "스크린도어 설치유무", ("있음", "O"), ("없음", "X")),
+    ("platform_connection", "승강장 연결", "승강장 연결여부", ("있음", "O"), ("없음", "X")),
+)
+
+
+def parse_station_file_facility_states(row: Mapping[str, Any]) -> tuple[StationFileFacility, ...]:
+    """dataset 1294의 다섯 시설을 있음·없음·모름으로 구분한다. 빈칸과 처음 보는 표기는 모름(None)이다."""
+    states = []
+    for code, name, column, present, absent in _STATION_FILE_FACILITIES:
+        value = row.get(column)
+        text = value.strip() or None if isinstance(value, str) else None
+        states.append(StationFileFacility(
+            code=code, name=name, source_value=text,
+            available=True if text in present else False if text in absent else None,
+        ))
+    return tuple(states)
+
+
 def parse_station_file_facilities(row: Mapping[str, Any]) -> tuple[str, ...]:
-    """dataset 1294에 명시된 긍정 값만 시설명으로 제공한다. 미기재를 부재로 해석하지 않는다."""
-    fields = (
-        ("환승역 여부", "환승 가능", "가능"),
-        ("유실물 취급여부", "유실물 취급", "있음"),
-        ("안전발판 유무", "안전발판", "있음"),
-        ("스크린도어 설치유무", "스크린도어", "있음"),
-        ("승강장 연결여부", "승강장 연결", "있음"),
-    )
-    return tuple(label for key, label, positive in fields
-        if isinstance(value := row.get(key), str) and value.strip() == positive)
+    """dataset 1294에 있다고 명시된 시설명만 제공한다. 목록에 없는 시설은 없음일 수도, 모름일 수도 있다."""
+    return tuple(state.name for state in parse_station_file_facility_states(row) if state.available)
 
 
 def parse_nationwide_station_info_row(row: Mapping[str, Any]) -> FileStationInfo:
