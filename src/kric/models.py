@@ -116,6 +116,19 @@ class StationFacility:
 
 
 @dataclass(frozen=True, slots=True)
+class StationFileFacility:
+    """역사정보 파일(dataset 1294)의 시설 표시 하나.
+
+    `available`은 True 있음, False 원천이 없다고 표시, None 빈칸이거나 뜻이 확인되지 않은 표기다.
+    """
+
+    code: str
+    name: str
+    available: bool | None
+    source_value: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class FileStationInfo:
     """공개 XLSX 역사정보 한 건.
 

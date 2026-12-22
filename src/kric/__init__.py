@@ -19,6 +19,7 @@ from .files import (
     parse_nationwide_station_info_xlsx,
     parse_station_code_xlsx,
     parse_station_file_facilities,
+    parse_station_file_facility_states,
 )
 from .maritime import DataGoKrMaritimeClient
 from .port_guidelines import PORT_GUIDELINE_SOURCE_ID, PortGuidelineFileClient, parse_port_guideline_locations
@@ -53,6 +54,7 @@ from .models import (
     KricFileDownload,
     KricFileTable,
     StationFacility,
+    StationFileFacility,
     StationInfo,
     StationTimetableEntry,
     SubwayRouteStop,
@@ -111,8 +113,10 @@ __all__ = [
     "parse_nationwide_station_info_xlsx",
     "parse_station_code_xlsx",
     "parse_station_file_facilities",
+    "parse_station_file_facility_states",
     "parse_xlsx_table",
     "StationFacility",
+    "StationFileFacility",
     "StationInfo",
     "StationTimetableEntry",
     "SubwayRouteStop",
