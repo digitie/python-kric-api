@@ -39,7 +39,7 @@ async with HumetroClient() as client:
 | 우선순위 | 파일 dataset | 현재 확인한 계약 | 라이브러리 제공 방식 | 소비 서비스 수집 권장 |
 |---|---:|---|---|---|
 | P0 | `1294` | 전국 도시광역철도 역사정보, XLSX, 29개 열, 수정일 2026-06-29, 포털상 업데이트 주기 없음 | `KricFileClient.get_nationwide_station_info()` → `FileStationInfo` | 월 1회와 포털 수정 감지 시 |
-| P1 | `916` 이후 전국 역사 편의시설 XLSX | ATM·고객센터·무빙워크·보관함 등 시설별 분리 파일 | 공통 XLSX 다운로드 후 각 파일 계약 확인 뒤 typed parser 추가 | 월 1회와 포털 수정 감지 시 |
+| P1 | `STATION_AMENITY_DATASETS` 16개(`916`~`944`) | 역사 편의시설 현황, 시설별 XLSX, 파일마다 열이 다름, 포털상 업데이트 주기 없음 | `KricFileClient.get_dataset_info()`·`get_station_amenities()` → `StationAmenityFile` | 월 1회 수정일을 확인하고 바뀐 파일만 |
 
 `1294`의 운영기관명·운영노선·역 번호는 화면용 값이며, API의
 `railOprIsttCd`/`lnCd`/`stinCd`로 변환하거나 조인하지 않는다. 좌표는 파일에 명시된

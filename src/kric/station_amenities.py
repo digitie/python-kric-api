@@ -2,7 +2,8 @@
 
 파일마다 열과 표기가 다르다. 근거: 2026-12-22 내려받은 16개 파일(이름이 모두 `…현황_20251230.xlsx`)의 전체 행.
 
-- 자료 시트 뒤에 코드표와 같은 자료의 복사본 시트가 붙는다. 제목 줄이 맞는 첫 시트만 읽는다.
+- 자료 시트 뒤에 코드표와 같은 자료의 복사본 시트가 붙는다. 제목 줄이 맞는 첫 시트만 읽고, 나머지 시트에만 있는 행은 수를 센다
+  (`rows_only_in_other_sheets`).
 - 제목 줄의 아래(환승주차장은 위)에 영문 코드 줄(`RAIL_OPR_ISTT_CD` …)이 있다. 자료 행으로 세지 않는다.
 - 엘리베이터와 에스컬레이터에는 코드 열이 없다. 나머지의 `역 코드`(`PRPR_STIN_CD`, 예: 검암 `0035`)는 Open API의
   역 코드(`STIN_CD`)와 체계가 다르다. 같은 역이라고 추정하지 않도록 `source_station_code`로만 준다.
@@ -11,20 +12,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from io import BytesIO
 import re
+from types import MappingProxyType
 from typing import Any, cast
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZipFile
 
 from openpyxl import load_workbook
-from openpyxl.utils.exceptions import InvalidFileException
 
 from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .exceptions import KricInvalidParameterError, KricServerError
+from ._xlsx import WORKBOOK_ERRORS, cell_value
 from .models import StationAmenity, StationAmenityFile
 from .parse import string_or_none
 
@@ -34,6 +36,10 @@ _CODES = {"operator_code": "운영기관코드", "line_code": "노선코드", "s
 _CODE_ROW_MARK = "RAIL_OPR_ISTT_CD"
 #: 제목 줄은 첫 두 줄 안에 있다(환승주차장만 둘째 줄).
 _HEADER_SEARCH_ROWS = 3
+#: 엑셀 오류 값. `#1번출입구`처럼 `#`으로 시작하는 정상 값과 구분한다.
+_EXCEL_ERRORS = frozenset({"#VALUE!", "#REF!", "#N/A", "#DIV/0!", "#NAME?", "#NUM!", "#NULL!"})
+#: 시트 사이에서 같은 행인지 볼 때 쓰는 열.
+_ROW_KEY = (*_REQUIRED.values(), _COMMON["management_number"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +50,9 @@ class StationAmenityDataset:
     code: str
     name: str
     columns: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "columns", MappingProxyType(dict(self.columns)))
 
 
 def _dataset(dataset_id: int, code: str, name: str, columns: Mapping[str, str], *, coded: bool = True) -> StationAmenityDataset:
@@ -56,7 +65,7 @@ _CHARGER = {"ground": "지상지하구분", "location": "상세위치", "kind": 
             "phone_number": "전화번호"}
 
 #: 포털 dataset 번호 → 시설. 번호와 열 이름은 2026-12-22 파일에서 확인했다.
-STATION_AMENITY_DATASETS: Mapping[int, StationAmenityDataset] = {item.dataset_id: item for item in (
+STATION_AMENITY_DATASETS: Mapping[int, StationAmenityDataset] = MappingProxyType({item.dataset_id: item for item in (
     _dataset(933, "elevator", "엘리베이터", {
         "exit_number": "(근접)호", "location": "상세위치", "ground": "지상/지하", "floor": "시작(운행역)", "end_ground": "종료(지상/지하)",
         "end_floor": "종료(운행역)", "operation_status": "승강기상태", "capacity": "정원(인원수)",
@@ -103,7 +112,13 @@ STATION_AMENITY_DATASETS: Mapping[int, StationAmenityDataset] = {item.dataset_id
         "facility_name": "환승주차장명", "exit_number": "호", "quantity": "주차면수", "operating_hours": "운영시간(평일)",
         "fee": "주차요금", "phone_number": "전화번호",
     }),
-)}
+)})
+
+#: 표시값 열과 코드 열의 제목이 (공백을 빼면) 같은 파일. 환승주차장의 둘째 `주차면수`는 구분별 면수다.
+_REPEATED_TITLES: Mapping[int, frozenset[str]] = defaultdict(frozenset, {
+    919: frozenset({"지상지하구분"}), 921: frozenset({"승강기상태코드"}), 939: frozenset({"커넥터구분"}), 942: frozenset({"주차면수"}),
+    944: frozenset({"커넥터구분"}),
+})
 
 
 def station_amenity_dataset(dataset_id: int) -> StationAmenityDataset:
@@ -131,16 +146,23 @@ def parse_station_amenity_xlsx(
     content: bytes,
     *,
     dataset_id: int,
-    max_compressed_bytes: int,
-    max_uncompressed_bytes: int,
-    max_rows: int,
-    max_columns: int,
+    max_compressed_bytes: int = 10 * 1024 * 1024,
+    max_uncompressed_bytes: int = 64 * 1024 * 1024,
+    max_rows: int = 100_000,
+    max_columns: int = 256,
     schema_drift: SchemaDriftMode = "raise",
 ) -> StationAmenityFile:
-    """시설 파일 하나를 읽는다. 읽던 열이 사라지면 빈 값으로 채우지 않고 `KricSchemaDriftError`를 낸다."""
+    """시설 파일 하나를 읽는다. 읽던 열이 사라지면 빈 값으로 채우지 않고 `KricSchemaDriftError`를 낸다.
+
+    첫 자료 시트에 역명이 있는 행이 하나도 없거나 통합 문서를 끝까지 읽지 못하면 `KricServerError`다.
+    """
     dataset, mode = station_amenity_dataset(dataset_id), validate_schema_drift_mode(schema_drift)
     if not isinstance(content, bytes):
         raise KricInvalidParameterError("content must be bytes")
+    for name, limit in (("max_compressed_bytes", max_compressed_bytes), ("max_uncompressed_bytes", max_uncompressed_bytes),
+                        ("max_rows", max_rows), ("max_columns", max_columns)):
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            raise KricInvalidParameterError(f"{name} must be a positive integer")
     if len(content) > max_compressed_bytes:
         raise KricServerError("KRIC public-file response exceeds max_compressed_bytes")
     try:
@@ -148,32 +170,43 @@ def parse_station_amenity_xlsx(
             if sum(member.file_size for member in archive.infolist()) > max_uncompressed_bytes:
                 raise KricServerError("KRIC public-file workbook exceeds max_uncompressed_bytes")
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
-    except (BadZipFile, InvalidFileException, OSError, ParseError, ValueError, KeyError) as exc:
+    except WORKBOOK_ERRORS as exc:
         raise KricServerError("KRIC public file is not a readable XLSX workbook") from exc
+    title, records, others = None, [], Counter[tuple[str | None, ...]]()
     try:
         for sheet in workbook.worksheets:
-            rows = _bounded_rows(sheet.iter_rows(values_only=True), max_rows, max_columns)
+            rows = _bounded_rows(sheet, max_rows, max_columns)
             headers = _find_headers(rows)
             if headers is None:
                 continue
+            if title is not None:
+                others.update(_row_key(record) for record in _records(headers, rows))
+                continue
+            # 같은 제목이 표시값과 코드에 두 번 쓰인 열은 둘 다 있어야 한다. 앞의 것만 사라지면 코드를 표시값으로 읽게 된다.
+            columns = {name: (column,) for name, column in dataset.columns.items()}
+            columns |= {f"{name}#2": (f"{column}#2",) for name, column in dataset.columns.items() if column in _REPEATED_TITLES[dataset_id]}
             check_schema_drift(
-                headers, SourceFields({name: (column,) for name, column in dataset.columns.items()}),
+                headers, SourceFields(columns),
                 endpoint=f"KRIC dataset {dataset_id} XLSX", mode=mode)
-            return _parse_rows(dataset, sheet.title, headers, rows)
-    except ParseError as exc:
-        raise KricServerError("KRIC public-file workbook contains invalid worksheet XML") from exc
+            title, records = sheet.title, list(_records(headers, rows))
     finally:
         workbook.close()
-    raise KricServerError(f"KRIC dataset {dataset_id} workbook has no sheet with the station amenity header")
+    if title is None:
+        raise KricServerError(f"KRIC dataset {dataset_id} workbook has no sheet with the station amenity header")
+    others.subtract(_row_key(record) for record in records)
+    return _amenity_file(dataset, title, records, sum(count for count in others.values() if count > 0))
 
 
-def _bounded_rows(rows: Iterable[tuple[Any, ...]], max_rows: int, max_columns: int) -> Iterable[tuple[str | None, ...]]:
-    for index, row in enumerate(rows, start=1):
-        if index > max_rows:
-            raise KricServerError("KRIC public-file workbook exceeds max_rows")
-        if len(row) > max_columns:
-            raise KricServerError("KRIC public-file workbook exceeds max_columns")
-        yield tuple(_text(value) for value in row)
+def _bounded_rows(sheet: Any, max_rows: int, max_columns: int) -> Iterator[tuple[str | None, ...]]:
+    try:
+        for index, row in enumerate(sheet.iter_rows(), start=1):
+            if index > max_rows:
+                raise KricServerError("KRIC public-file workbook exceeds max_rows")
+            if len(row) > max_columns:
+                raise KricServerError("KRIC public-file workbook exceeds max_columns")
+            yield tuple(_text(cell_value(cell)) for cell in row)
+    except WORKBOOK_ERRORS as exc:
+        raise KricServerError(f"KRIC public-file worksheet is not readable: {type(exc).__name__}") from exc
 
 
 def _text(value: Any) -> str | None:
@@ -184,10 +217,14 @@ def _text(value: Any) -> str | None:
     return string_or_none(value)
 
 
+def _titles(row: tuple[str | None, ...]) -> list[str]:
+    return [re.sub(r"\s", "", value or "") for value in row]
+
+
 def _find_headers(rows: Iterable[tuple[str | None, ...]]) -> tuple[str, ...] | None:
     """공백을 뺀 제목 줄. 찾은 뒤의 `rows`는 그 다음 줄부터 이어진다."""
     for index, row in enumerate(rows, start=1):
-        titles = [re.sub(r"\s", "", value or "") for value in row]
+        titles = _titles(row)
         if set(_REQUIRED.values()) <= set(titles):
             seen: dict[str, int] = {}
             headers = []
@@ -201,25 +238,34 @@ def _find_headers(rows: Iterable[tuple[str | None, ...]]) -> tuple[str, ...] | N
     return None
 
 
-def _parse_rows(dataset: StationAmenityDataset, title: str, headers: tuple[str, ...],
-                rows: Iterable[tuple[str | None, ...]]) -> StationAmenityFile:
-    amenities, without_station = [], 0
+def _records(headers: tuple[str, ...], rows: Iterable[tuple[str | None, ...]]) -> Iterator[dict[str, str | None]]:
+    """자료 행만 준다. 빈 줄, 영문 코드 줄, 중간에 되풀이된 제목 줄은 자료가 아니다."""
     for row in rows:
-        if not any(row) or _CODE_ROW_MARK in row:
-            continue
-        raw = dict(zip(headers, row))
-        # `#VALUE!` 같은 엑셀 오류 값은 원문(raw)에만 남긴다.
-        values = {name: None if (value := raw.get(column)) is not None and value.startswith("#") else value
-                  for name, column in dataset.columns.items()}
+        if any(row) and _CODE_ROW_MARK not in row and not set(_REQUIRED.values()) <= set(_titles(row)):
+            yield dict(zip(headers, row))
+
+
+def _row_key(record: Mapping[str, str | None]) -> tuple[str | None, ...]:
+    return tuple(record.get(column) for column in _ROW_KEY)
+
+
+def _amenity_file(dataset: StationAmenityDataset, title: str, records: list[dict[str, str | None]],
+                  rows_only_in_other_sheets: int) -> StationAmenityFile:
+    amenities = []
+    for raw in records:
+        # 엑셀 오류 값은 원문(raw)에만 남긴다.
+        values = {name: None if (value := raw.get(column)) in _EXCEL_ERRORS else value for name, column in dataset.columns.items()}
         station_name = values.pop("station_name")
-        if station_name is None:
-            without_station += 1
-            continue
-        amenities.append(StationAmenity(
-            dataset_id=dataset.dataset_id, amenity_code=dataset.code, station_name=station_name,
-            operator_name=values.pop("operator_name"), line_name=values.pop("line_name"),
-            reference_date=parse_reference_date(values["reference_date_source"]), raw=raw,
-            **cast(dict[str, Any], values)))
+        if station_name is not None:
+            amenities.append(StationAmenity(
+                dataset_id=dataset.dataset_id, amenity_code=dataset.code, station_name=station_name,
+                operator_name=values.pop("operator_name"), line_name=values.pop("line_name"),
+                reference_date=parse_reference_date(values["reference_date_source"]), raw=raw,
+                **cast(dict[str, Any], values)))
+    if not amenities:
+        raise KricServerError(f"KRIC dataset {dataset.dataset_id} sheet has no row with a station name")
     return StationAmenityFile(
         dataset_id=dataset.dataset_id, amenity_code=dataset.code, amenity_name=dataset.name, worksheet_title=title,
-        rows=tuple(amenities), rows_without_station=without_station)
+        rows=tuple(amenities), rows_without_station=len(records) - len(amenities),
+        rows_without_operator=sum(row.operator_name is None for row in amenities),
+        rows_only_in_other_sheets=rows_only_in_other_sheets)

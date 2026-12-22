@@ -222,10 +222,14 @@ async with KricFileClient() as client:
 - 파일의 `역 코드`는 Open API의 역 코드와 체계가 달라 `source_station_code`로만 줍니다. 역 연결은 소비 서비스가 정합니다.
 - 파일에 없는 역은 시설이 없다는 뜻이 아니라 자료가 없다는 뜻입니다.
 - `reference_date`는 행마다 다르고 날짜로 읽히지 않으면 `None`입니다(원문은 `reference_date_source`).
-- 읽던 열이 사라지면 `KricSchemaDriftError`입니다. 역명이 빈 행은 버리지 않고 `rows_without_station`으로 셉니다.
+- 읽던 열이 사라지면 `KricSchemaDriftError`이고, 파일이 깨졌거나 역명이 있는 행이 하나도 없으면 `KricServerError`입니다.
+- 파일 상태는 `StationAmenityFile`의 수로 확인합니다: 역명이 빈 행(`rows_without_station`), 운영기관이 빈 행(`rows_without_operator`),
+  읽지 않은 다른 시트에만 있는 행(`rows_only_in_other_sheets`).
+- `note`에는 담당자 이름이, `phone_number`에는 휴대전화 번호가 섞여 있습니다. 화면이나 공개 API에 그대로 내보내지 않습니다. `note`가
+  "삭제"인 시설도 파일에 남아 있습니다.
 
 다른 XLSX 파일은 `download_dataset()`과 `parse_xlsx_table()`로 먼저 원문 헤더·행을 안전하게
-읽을 수 있습니다. 시설별 typed 모델은 포털의 파일 계약을 실제로 확인한 뒤 추가합니다.
+읽을 수 있습니다.
 다운로드는 기본 10 MiB, XLSX 압축 해제 크기는 64 MiB, 첫 worksheet는 100,000행·256열로
 제한합니다. 숫자 셀의 `0000` 형식과 `\\I000` 같은 이스케이프 접두사 형식은 표시 문자열로
 보존하므로 역 번호의 선행 0·문자 접두사가 사라지지 않습니다.

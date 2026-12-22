@@ -2,6 +2,10 @@
 
 from datetime import date, datetime
 from io import BytesIO
+import json
+from pathlib import Path
+import time
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -9,7 +13,7 @@ import respx
 from openpyxl import Workbook
 
 from kric import (
-    STATION_AMENITY_DATASETS, KricFileClient, KricInvalidParameterError, KricSchemaDriftError, KricServerError,
+    STATION_AMENITY_DATASETS, KricFileClient, StationAmenity, KricInvalidParameterError, KricSchemaDriftError, KricServerError,
     parse_dataset_info_html, parse_reference_date, parse_station_amenity_xlsx,
 )
 
@@ -21,6 +25,10 @@ GEOMAM = ["공항철도", "AR", "공항철도선", "A1", "검암역", "0035", 2,
           "일반(남) : 유 / 일반(여) : 유", 20251231, None]
 PARKING = ["철도운영기관명", "운영기관코드", "운영노선명", "노선코드", "역명", "역 코드", "관리번호", "환승주차장명", "호", "주차면수", "주차면수", None,
            "운영시간(평일)", "운영시간(휴일)", "주차요금", "주차요금(월정액권)", "주차요금(기타)", "운영기관명", "전화번호", "데이터 기준일자", "참고사항"]
+
+
+#: 2026-12-22 실제 파일 16개의 제목 줄·영문 코드 줄과, 각 값을 읽어야 하는 열(제목이 겹치면 `[열 번호]`).
+HEADERS = json.loads((Path(__file__).parent / "fixtures/station_amenity_headers.json").read_text(encoding="utf-8"))
 
 
 def workbook(*sheets):
@@ -115,6 +123,117 @@ def test_excel_date_cells_are_read_as_dates():
     assert (parsed.reference_date, parsed.reference_date_source) == (date(2026, 1, 23), "2026-01-23")
 
 
+@pytest.mark.parametrize("dataset_id", sorted(STATION_AMENITY_DATASETS))
+def test_every_field_is_read_from_its_own_column(dataset_id):
+    real = HEADERS[str(dataset_id)]
+    titles, code_row = real["titles"], [real["code_row"]] if real["code_row"] else []
+    values = [f"값{index}" for index in range(1, len(titles) + 1)]
+    top = [*code_row, titles] if real["code_row_first"] else [titles, *code_row]
+    parsed = parse(dataset_id, workbook((real["sheet"], [*top, values])))
+    [row] = parsed.rows
+    expected = {}
+    for name, source in real["fields"].items():
+        title, _, position = source.partition(" [")
+        expected[name] = f"값{int(position[:-1]) if position else titles.index(title) + 1}"
+    assert {name: getattr(row, name) for name in expected} == expected
+    unread = set(StationAmenity.__dataclass_fields__) - set(expected) - {"dataset_id", "amenity_code", "reference_date", "raw"}
+    assert all(getattr(row, name) is None for name in unread)
+    assert (parsed.worksheet_title, len(row.raw)) == (real["sheet"], len(titles))
+
+
+@pytest.mark.parametrize(("dataset_id", "title"), [
+    (919, "지상지하구분"), (921, "승강기상태코드"), (939, "커넥터구분"), (942, "주차면수"), (944, "커넥터구분"),
+])
+def test_losing_the_value_column_does_not_read_the_code_column(dataset_id, title):
+    titles = list(HEADERS[str(dataset_id)]["titles"])
+    del titles[titles.index(title)]
+    with pytest.raises(KricSchemaDriftError):
+        parse(dataset_id, workbook(("자료", [titles, [f"값{index}" for index in range(len(titles))]])))
+
+
+def test_only_exact_excel_errors_are_removed():
+    location = "#1번출입구~#2번출입구 사이"
+    [row] = parse(941, workbook(("화장실", [TOILET, [*GEOMAM[:12], "#N/A", location, *GEOMAM[14:]]]))).rows
+    assert (row.location, row.exit_number, row.raw["(근접)출입구번호"]) == (location, None, "#N/A")
+
+
+@pytest.mark.parametrize("sheets", [
+    [("화장실", [TOILET, CODE_ROW])],
+    [("화장실", [TOILET, CODE_ROW]), ("5.", [TOILET, GEOMAM])],
+    [("화장실", [TOILET, [*GEOMAM[:4], None, *GEOMAM[5:]]])],
+], ids=["제목만", "자료가 둘째 시트", "역명이 모두 빔"])
+def test_a_sheet_without_usable_rows_is_an_error(sheets):
+    with pytest.raises(KricServerError, match="no row with a station name"):
+        parse(941, workbook(*sheets))
+
+
+def test_rows_only_in_other_sheets_are_counted():
+    seoul = [*GEOMAM[:4], "서울역", *GEOMAM[5:]]
+    parsed = parse(941, workbook(("화장실", [TOILET, GEOMAM]), ("5.", [TOILET, GEOMAM, seoul]), ("추가분", [TOILET, GEOMAM])))
+    assert (len(parsed.rows), parsed.rows_only_in_other_sheets) == (1, 2)
+
+
+def test_blank_operators_and_repeated_headers():
+    parsed = parse(941, workbook(("화장실", [TOILET, CODE_ROW, GEOMAM, TOILET, [None, *GEOMAM[1:]]])))
+    assert (len(parsed.rows), parsed.rows_without_operator, parsed.rows_without_station) == (2, 1, 0)
+
+
+def test_station_codes_keep_the_zeros_shown_by_the_cell_format():
+    book = Workbook()
+    book.active.append(TOILET)
+    book.active.append([*GEOMAM[:5], 35, *GEOMAM[6:]])
+    book.active["F2"].number_format = "0000"
+    stream = BytesIO()
+    book.save(stream)
+    [row] = parse(941, stream.getvalue()).rows
+    assert row.source_station_code == "0035"
+
+
+def damaged(change):
+    """첫 시트의 XML이나 압축 자료를 망가뜨린 통합 문서."""
+    source, target = ZipFile(BytesIO(workbook(("화장실", [TOILET, CODE_ROW, GEOMAM])))), BytesIO()
+    with ZipFile(target, "w") as archive:
+        for member in source.infolist():
+            content = source.read(member)
+            archive.writestr(member, change(content) if member.filename == "xl/worksheets/sheet1.xml" else content)
+    return target.getvalue()
+
+
+def test_a_damaged_sheet_is_a_kric_error():
+    cut = damaged(lambda content: content[:len(content) // 2])
+    not_a_number = damaged(lambda content: content.replace(b"<v>20251231</v>", b"<v>2025x</v>"))
+    encrypted = bytearray(damaged(lambda content: content))
+    position = encrypted.rfind(b"PK\x01\x02", 0, encrypted.rfind(b"xl/worksheets/sheet1.xml"))
+    encrypted[position + 8] |= 1  # 중앙 목록의 암호화 표시
+    for content in (cut, not_a_number, bytes(encrypted)):
+        with pytest.raises(KricServerError, match="readable"):
+            parse(941, content)
+
+
+def test_a_broken_compressed_sheet_is_a_kric_error():
+    content = bytearray(workbook(("화장실", [TOILET, CODE_ROW, *[GEOMAM] * 50])))
+    start = content.find(b"xl/worksheets/sheet1.xml") + len(b"xl/worksheets/sheet1.xml")
+    content[start + 20:start + 60] = b"\xff" * 40
+    with pytest.raises(KricServerError, match="readable"):
+        parse(941, bytes(content))
+
+
+def test_the_dataset_table_cannot_be_changed():
+    with pytest.raises(TypeError):
+        STATION_AMENITY_DATASETS[1] = None
+    with pytest.raises(TypeError):
+        STATION_AMENITY_DATASETS[941].columns["floor"] = "층"
+
+
+def test_limits_default_and_must_be_positive():
+    content = workbook(("화장실", [TOILET, GEOMAM]))
+    assert len(parse_station_amenity_xlsx(content, dataset_id=941).rows) == 1
+    for name in LIMITS:
+        for value in (0, -1, True, 1.5):
+            with pytest.raises(KricInvalidParameterError, match=name):
+                parse(941, content, **{name: value})
+
+
 def test_every_dataset_has_a_distinct_code():
     assert len({item.code for item in STATION_AMENITY_DATASETS.values()}) == len(STATION_AMENITY_DATASETS) == 16
 
@@ -133,6 +252,13 @@ def test_dataset_page_gives_the_modified_date():
     for broken in (DETAIL.format(modified=""), DETAIL.format(modified="2026-13-40"), "<html></html>"):
         with pytest.raises(KricServerError, match="dates"):
             parse_dataset_info_html(broken, dataset_id=933)
+
+
+def test_a_page_full_of_spaces_is_read_quickly():
+    started = time.perf_counter()
+    with pytest.raises(KricServerError, match="dates"):
+        parse_dataset_info_html("<dt>" + " " * 200_000 + "<th>수정일</th>" + " " * 200_000, dataset_id=933)
+    assert time.perf_counter() - started < 2
 
 
 @pytest.mark.asyncio

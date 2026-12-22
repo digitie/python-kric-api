@@ -29,6 +29,7 @@ from .models import (
 )
 from .station_amenities import parse_station_amenity_xlsx, station_amenity_dataset
 from .storage import RustfsObjectStore, StoredObject
+from ._xlsx import cell_value
 from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .parse import (
     as_raw_mapping,
@@ -96,7 +97,6 @@ _STATION_CODE_REQUIRED_HEADERS = (
     "STIN_CD",
     "STIN_NM",
 )
-_ZERO_PADDED_NUMBER_FORMAT = re.compile(r"(?P<prefix>(?:\\.)*)(?P<zeros>0+)$")
 
 # dataset 1294의 20260701 원본에서 확인한 자기부상 6행만 보정한다.
 # 기관·노선·역 번호·이름·원시 좌표가 모두 일치해야 하며 raw는 변경하지 않는다.
@@ -385,7 +385,8 @@ class KricFileClient:
 
 def parse_dataset_info_html(html: str, *, dataset_id: int) -> KricFileDatasetInfo:
     """상세 화면에서 제목과 날짜를 읽는다. 화면이 바뀌어 못 읽으면 "바뀌지 않음"으로 넘기지 않고 예외를 낸다."""
-    title = re.search(r"<dt>\s*([^<]+?)\s*</dt>", html)
+    heading = re.search(r"<dt>([^<]*)</dt>", html)
+    title = unescape(heading[1]).strip() if heading else ""
     dates = {}
     for label in ("등록일", "수정일"):
         match = re.search(rf"<th[^>]*>\s*{label}\s*</th>\s*<td[^>]*>\s*(\d{{4}}-\d{{2}}-\d{{2}})\s*</td>", html)
@@ -394,10 +395,10 @@ def parse_dataset_info_html(html: str, *, dataset_id: int) -> KricFileDatasetInf
         except ValueError:
             dates[label] = None
     registered, modified = dates["등록일"], dates["수정일"]
-    if title is None or registered is None or modified is None:
+    if not title or registered is None or modified is None:
         raise KricServerError(f"KRIC dataset {dataset_id} page has no readable title or dates")
     return KricFileDatasetInfo(
-        dataset_id=dataset_id, title=unescape(title[1]), registered_on=registered, modified_on=modified)
+        dataset_id=dataset_id, title=title, registered_on=registered, modified_on=modified)
 
 
 def parse_nationwide_station_info_xlsx(
@@ -512,11 +513,11 @@ def parse_xlsx_table(
                 raise KricServerError("KRIC public-file workbook exceeds max_columns")
             if len(cells) > len(normalized_headers):
                 extra = cells[len(normalized_headers):]
-                if any(_cell_value(cell) not in (None, "") for cell in extra):
+                if any(cell_value(cell) not in (None, "") for cell in extra):
                     raise KricServerError("KRIC public-file workbook has a ragged row")
                 cells = cells[:len(normalized_headers)]
             raw_row = {
-                header: _cell_value(cells[idx]) if idx < len(cells) else None
+                header: cell_value(cells[idx]) if idx < len(cells) else None
                 for idx, header in enumerate(normalized_headers)
             }
             if all(value is None or str(value).strip() == "" for value in raw_row.values()):
@@ -618,26 +619,6 @@ def parse_station_code_row(row: Mapping[str, Any]) -> StationCodeInfo:
 
 def _header_text(value: object) -> str | None:
     return string_or_none(value)
-
-
-def _cell_value(cell: Any) -> object:
-    """0 패딩과 이스케이프된 접두사가 있는 수치 서식을 표시 문자열로 보존한다."""
-    value = cell.value
-    number_format = cell.number_format
-    zero_padded = (
-        _ZERO_PADDED_NUMBER_FORMAT.fullmatch(number_format)
-        if isinstance(number_format, str)
-        else None
-    )
-    if (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and float(value).is_integer()
-        and zero_padded is not None
-    ):
-        prefix = re.sub(r"\\(.)", r"\1", zero_padded.group("prefix"))
-        return f"{prefix}{int(value):0{len(zero_padded.group('zeros'))}d}"
-    return value
 
 
 def _https_url(value: object, name: str) -> str:
