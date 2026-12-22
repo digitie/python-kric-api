@@ -15,6 +15,7 @@ from .files import (
     STATION_CODE_FILE_ID,
     STATION_CODE_NOTICE_ID,
     KricFileClient,
+    parse_dataset_info_html,
     parse_xlsx_table,
     parse_nationwide_station_info_xlsx,
     parse_station_code_xlsx,
@@ -23,6 +24,9 @@ from .files import (
 )
 from .maritime import DataGoKrMaritimeClient
 from .port_guidelines import PORT_GUIDELINE_SOURCE_ID, PortGuidelineFileClient, parse_port_guideline_locations
+from .station_amenities import (
+    STATION_AMENITY_DATASETS, StationAmenityDataset, parse_reference_date, parse_station_amenity_xlsx,
+)
 from .storage import RustfsObjectStore, StoredObject
 from .exceptions import (
     KricAuthError,
@@ -51,8 +55,11 @@ from .models import (
     DomesticShipOperation,
     FerryShipType,
     FerryTerminal,
+    KricFileDatasetInfo,
     KricFileDownload,
     KricFileTable,
+    StationAmenity,
+    StationAmenityFile,
     StationFacility,
     StationFileFacility,
     StationInfo,
@@ -103,8 +110,16 @@ __all__ = [
     "DomesticShipOperation",
     "FerryShipType",
     "FerryTerminal",
+    "KricFileDatasetInfo",
     "KricFileDownload",
     "KricFileTable",
+    "STATION_AMENITY_DATASETS",
+    "StationAmenity",
+    "StationAmenityDataset",
+    "StationAmenityFile",
+    "parse_dataset_info_html",
+    "parse_reference_date",
+    "parse_station_amenity_xlsx",
     "NATIONWIDE_STATION_INFO_DATASET_ID",
     "STATION_CODE_NOTICE_ID",
     "STATION_CODE_FILE_ID",

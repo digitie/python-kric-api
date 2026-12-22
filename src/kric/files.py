@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 import hashlib
+from html import unescape
 from io import BytesIO
 from math import isfinite
 import re
@@ -21,7 +23,11 @@ from .exceptions import (
     KricRateLimitError,
     KricServerError,
 )
-from .models import FileStationInfo, KricFileDownload, KricFileTable, StationCodeInfo, StationFileFacility
+from .models import (
+    FileStationInfo, KricFileDatasetInfo, KricFileDownload, KricFileTable, StationAmenityFile, StationCodeInfo,
+    StationFileFacility,
+)
+from .station_amenities import parse_station_amenity_xlsx, station_amenity_dataset
 from .storage import RustfsObjectStore, StoredObject
 from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .parse import (
@@ -33,6 +39,8 @@ from .parse import (
 
 FILE_DOWNLOAD_URL = "https://data.kric.go.kr/rips/dataset/download.file"
 KRIC_FILE_HOST = "data.kric.go.kr"
+FILE_DETAIL_URL = "https://data.kric.go.kr/rips/M_01_01/detail.do"
+MAX_DETAIL_BYTES = 1024 * 1024
 NATIONWIDE_STATION_INFO_DATASET_ID = 1294
 STATION_CODE_NOTICE_ID = 17
 STATION_CODE_FILE_ID = 1
@@ -192,6 +200,40 @@ class KricFileClient:
             etag=etag,
         )
 
+    async def get_dataset_info(self, *, dataset_id: int) -> KricFileDatasetInfo:
+        """포털 상세 화면의 제목·등록일·수정일을 읽는다. 수정일이 바뀐 파일만 받을 때 쓴다."""
+        _positive_integer(dataset_id, "dataset_id")
+        try:
+            async with self._client.stream(
+                "GET", FILE_DETAIL_URL, params={"id": str(dataset_id)}, follow_redirects=False,
+            ) as response:
+                if response.status_code == 429:
+                    raise KricRateLimitError("KRIC dataset page request rate limited: HTTP 429")
+                if response.status_code != 200:
+                    raise KricServerError(f"KRIC dataset page request failed: HTTP {response.status_code}")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > MAX_DETAIL_BYTES:
+                        raise KricServerError("KRIC dataset page exceeds the size limit")
+        except httpx.HTTPError as exc:
+            raise KricNetworkError("KRIC dataset page request failed") from exc
+        return parse_dataset_info_html(bytes(content).decode("utf-8", errors="replace"), dataset_id=dataset_id)
+
+    async def get_station_amenities(self, *, dataset_id: int) -> tuple[StationAmenityFile, KricFileDownload]:
+        """역사 편의시설 파일 하나(`STATION_AMENITY_DATASETS`)를 받아 읽는다. 저장할 원문도 함께 준다."""
+        station_amenity_dataset(dataset_id)
+        download = await self.download_dataset(dataset_id=dataset_id)
+        return parse_station_amenity_xlsx(
+            download.content,
+            dataset_id=dataset_id,
+            max_compressed_bytes=self.max_download_bytes,
+            max_uncompressed_bytes=self.max_uncompressed_bytes,
+            max_rows=self.max_rows,
+            max_columns=self.max_columns,
+            schema_drift=self.schema_drift,
+        ), download
+
     async def get_nationwide_station_info(self) -> tuple[FileStationInfo, ...]:
         """무인증 전국 도시광역철도 역사정보(XLSX, dataset 1294)를 파싱한다."""
         download = await self.download_dataset(dataset_id=NATIONWIDE_STATION_INFO_DATASET_ID)
@@ -335,6 +377,23 @@ class KricFileClient:
             body=download.content,
             content_type=content_type or download.content_type or "application/octet-stream",
         )
+
+
+def parse_dataset_info_html(html: str, *, dataset_id: int) -> KricFileDatasetInfo:
+    """상세 화면에서 제목과 날짜를 읽는다. 화면이 바뀌어 못 읽으면 "바뀌지 않음"으로 넘기지 않고 예외를 낸다."""
+    title = re.search(r"<dt>\s*([^<]+?)\s*</dt>", html)
+    dates = {}
+    for label in ("등록일", "수정일"):
+        match = re.search(rf"<th[^>]*>\s*{label}\s*</th>\s*<td[^>]*>\s*(\d{{4}}-\d{{2}}-\d{{2}})\s*</td>", html)
+        try:
+            dates[label] = date.fromisoformat(match[1]) if match else None
+        except ValueError:
+            dates[label] = None
+    registered, modified = dates["등록일"], dates["수정일"]
+    if title is None or registered is None or modified is None:
+        raise KricServerError(f"KRIC dataset {dataset_id} page has no readable title or dates")
+    return KricFileDatasetInfo(
+        dataset_id=dataset_id, title=unescape(title[1]), registered_on=registered, modified_on=modified)
 
 
 def parse_nationwide_station_info_xlsx(
