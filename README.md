@@ -218,13 +218,13 @@ async with KricFileClient() as client:
     toilets, download = await client.get_station_amenities(dataset_id=941)
 ```
 
-- 월 1회 수정일을 확인하고 바뀐 파일만 받습니다. 포털은 자동 반복 호출을 자제해 달라고 안내합니다.
+- 정해진 때에만 수정일을 확인하고 바뀐 파일만 받습니다. 포털은 자동 반복 호출을 자제해 달라고 안내합니다.
 - 파일의 `역 코드`는 Open API의 역 코드와 체계가 달라 `source_station_code`로만 줍니다. 역 연결은 소비 서비스가 정합니다.
 - 파일에 없는 역은 시설이 없다는 뜻이 아니라 자료가 없다는 뜻입니다.
 - `reference_date`는 행마다 다르고 날짜로 읽히지 않으면 `None`입니다(원문은 `reference_date_source`).
 - 읽던 열이 사라지면 `KricSchemaDriftError`이고, 파일이 깨졌거나 역명이 있는 행이 하나도 없으면 `KricServerError`입니다.
 - 파일 상태는 `StationAmenityFile`의 수로 확인합니다: 역명이 빈 행(`rows_without_station`), 운영기관이 빈 행(`rows_without_operator`),
-  읽지 않은 다른 시트에만 있는 행(`rows_only_in_other_sheets`).
+  읽지 않은 다른 시트에만 있는 행(`rows_only_in_other_sheets`, 뒤 시트를 읽지 못했으면 `None`).
 - `note`에는 담당자 이름이, `phone_number`에는 휴대전화 번호가 섞여 있습니다. 화면이나 공개 API에 그대로 내보내지 않습니다. `note`가
   "삭제"인 시설도 파일에 남아 있습니다.
 

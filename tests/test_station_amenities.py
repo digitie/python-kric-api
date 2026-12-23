@@ -14,8 +14,9 @@ from openpyxl import Workbook
 
 from kric import (
     STATION_AMENITY_DATASETS, KricFileClient, StationAmenity, KricInvalidParameterError, KricSchemaDriftError, KricServerError,
-    parse_dataset_info_html, parse_reference_date, parse_station_amenity_xlsx,
+    parse_dataset_info_html, parse_reference_date, parse_station_amenity_xlsx, parse_xlsx_table,
 )
+from kric.exceptions import KricSchemaDriftWarning
 
 LIMITS = {"max_compressed_bytes": 10**7, "max_uncompressed_bytes": 10**8, "max_rows": 1000, "max_columns": 64}
 TOILET = ["철도운영기관명", "운영기관코드", "운영노선명", "노선코드", "역명", "역 코드", "관리번호", "지상/지하 구분", "지상/지하 구분 코드",
@@ -169,8 +170,65 @@ def test_a_sheet_without_usable_rows_is_an_error(sheets):
 
 def test_rows_only_in_other_sheets_are_counted():
     seoul = [*GEOMAM[:4], "서울역", *GEOMAM[5:]]
-    parsed = parse(941, workbook(("화장실", [TOILET, GEOMAM]), ("5.", [TOILET, GEOMAM, seoul]), ("추가분", [TOILET, GEOMAM])))
-    assert (len(parsed.rows), parsed.rows_only_in_other_sheets) == (1, 2)
+    renumbered = [*GEOMAM[:6], 77, *GEOMAM[7:]]
+    # 복사본이 여럿이거나 관리번호만 다르면 빠진 자료가 아니다.
+    for copies, expected in (([GEOMAM], 0), ([renumbered], 0), ([GEOMAM, seoul], 1), ([GEOMAM, renumbered], 1), ([GEOMAM, seoul, seoul], 2)):
+        parsed = parse(941, workbook(("화장실", [TOILET, GEOMAM]), ("5.", [TOILET, *copies]), ("Sheet2", [TOILET, *copies]),
+                                     ("추가분", [TOILET, GEOMAM])))
+        assert (len(parsed.rows), parsed.rows_only_in_other_sheets) == (1, expected)
+
+
+@pytest.mark.parametrize("broken", [[["코드"] * 65], [TOILET, *[GEOMAM] * 1000]], ids=["열이 너무 많음", "행이 너무 많음"])
+def test_an_unreadable_later_sheet_does_not_lose_the_first_one(broken):
+    seoul = [*GEOMAM[:4], "서울역", *GEOMAM[5:]]
+    parsed = parse(941, workbook(("화장실", [TOILET, GEOMAM]), ("표", broken), ("5.", [TOILET, seoul])))
+    assert (len(parsed.rows), parsed.rows_only_in_other_sheets) == (1, None)
+
+
+def test_a_damaged_later_sheet_does_not_lose_the_first_one():
+    content = damaged(lambda sheet: sheet[:len(sheet) // 2], "xl/worksheets/sheet2.xml", ("5.", [TOILET, GEOMAM]))
+    parsed = parse(941, content)
+    assert (len(parsed.rows), parsed.rows_only_in_other_sheets) == (1, None)
+    with pytest.raises(KricServerError, match="readable"):
+        parse_xlsx_table(damaged(lambda sheet: sheet[:len(sheet) // 2]))
+
+
+@pytest.mark.parametrize("dataset_id", [919, 921, 939, 942, 944])
+def test_swapped_columns_with_the_same_title_are_an_error(dataset_id):
+    real = HEADERS[str(dataset_id)]
+    titles, code_row = list(real["titles"]), list(real["code_row"])
+    plain = ["".join((title or "").split()) for title in titles]
+    [first, second] = next([i for i, other in enumerate(plain) if other == title] for title in plain if title and plain.count(title) == 2)
+    values = [f"값{index}" for index in range(len(titles))]
+
+    def content(codes):
+        return workbook(("자료", [*([codes, titles] if real["code_row_first"] else [titles, codes]), values]))
+
+    assert len(parse(dataset_id, content(code_row)).rows) == 1
+    code_row[first], code_row[second] = code_row[second], code_row[first]
+    with pytest.raises(KricSchemaDriftError):
+        parse(dataset_id, content(code_row))
+
+
+def test_warn_mode_reads_the_remaining_columns():
+    content = workbook(("화장실", [["위치" if title == "상세위치" else title for title in TOILET], CODE_ROW, GEOMAM]))
+    with pytest.warns(KricSchemaDriftWarning, match="location"):
+        [row] = parse(941, content, schema_drift="warn").rows
+    assert (row.station_name, row.location) == ("검암역", None)
+
+
+def test_the_header_is_only_looked_for_at_the_top():
+    note = [["안내"]]
+    assert len(parse(941, workbook(("화장실", [*note * 2, TOILET, GEOMAM]))).rows) == 1
+    with pytest.raises(KricServerError, match="no sheet"):
+        parse(941, workbook(("화장실", [*note * 3, TOILET, GEOMAM])))
+
+
+def test_whole_numbers_have_no_decimal_point():
+    # 엑셀이 정수를 `2.0`으로 저장한 셀은 openpyxl이 실수로 읽는다.
+    content = damaged(lambda sheet: sheet.replace(b"<v>2</v>", b"<v>2.0</v>").replace(b"<v>1</v>", b"<v>1.5</v>"))
+    [row] = parse(941, content).rows
+    assert (row.management_number, row.exit_number) == ("2", "1.5")
 
 
 def test_blank_operators_and_repeated_headers():
@@ -189,13 +247,13 @@ def test_station_codes_keep_the_zeros_shown_by_the_cell_format():
     assert row.source_station_code == "0035"
 
 
-def damaged(change):
-    """첫 시트의 XML이나 압축 자료를 망가뜨린 통합 문서."""
-    source, target = ZipFile(BytesIO(workbook(("화장실", [TOILET, CODE_ROW, GEOMAM])))), BytesIO()
+def damaged(change, name="xl/worksheets/sheet1.xml", *more):
+    """시트 하나의 XML이나 압축 자료를 망가뜨린 통합 문서."""
+    source, target = ZipFile(BytesIO(workbook(("화장실", [TOILET, CODE_ROW, GEOMAM]), *more))), BytesIO()
     with ZipFile(target, "w") as archive:
         for member in source.infolist():
             content = source.read(member)
-            archive.writestr(member, change(content) if member.filename == "xl/worksheets/sheet1.xml" else content)
+            archive.writestr(member, change(content) if member.filename == name else content)
     return target.getvalue()
 
 

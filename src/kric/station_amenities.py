@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -38,8 +38,8 @@ _CODE_ROW_MARK = "RAIL_OPR_ISTT_CD"
 _HEADER_SEARCH_ROWS = 3
 #: 엑셀 오류 값. `#1번출입구`처럼 `#`으로 시작하는 정상 값과 구분한다.
 _EXCEL_ERRORS = frozenset({"#VALUE!", "#REF!", "#N/A", "#DIV/0!", "#NAME?", "#NUM!", "#NULL!"})
-#: 시트 사이에서 같은 행인지 볼 때 쓰는 열.
-_ROW_KEY = (*_REQUIRED.values(), _COMMON["management_number"])
+#: 시트 사이에서 같은 행인지 볼 때 쓰는 열. 복사본 시트는 관리번호와 상세위치 표기가 달라(ATM, 환승주차장) 역마다의 행 수로 견준다.
+_ROW_KEY = tuple(_REQUIRED.values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,9 +115,11 @@ STATION_AMENITY_DATASETS: Mapping[int, StationAmenityDataset] = MappingProxyType
 )})
 
 #: 표시값 열과 코드 열의 제목이 (공백을 빼면) 같은 파일. 환승주차장의 둘째 `주차면수`는 구분별 면수다.
-_REPEATED_TITLES: Mapping[int, frozenset[str]] = defaultdict(frozenset, {
-    919: frozenset({"지상지하구분"}), 921: frozenset({"승강기상태코드"}), 939: frozenset({"커넥터구분"}), 942: frozenset({"주차면수"}),
-    944: frozenset({"커넥터구분"}),
+#: 값은 (제목, 영문 코드, 그 영문 코드가 붙은 열). 두 열의 순서가 바뀌면 코드를 표시값으로 읽게 되므로 영문 코드 줄로 확인한다.
+_REPEATED_TITLES: Mapping[int, tuple[str, str, str]] = MappingProxyType({
+    919: ("지상지하구분", "GRND_DV_CD", "지상지하구분#2"), 921: ("승강기상태코드", "ELVT_STT_CD", "승강기상태코드#2"),
+    939: ("커넥터구분", "CONN_DV_CD", "커넥터구분#2"), 942: ("주차면수", "PRK_SFC_NUM", "주차면수"),
+    944: ("커넥터구분", "CONN_DV_CD", "커넥터구분#2"),
 })
 
 
@@ -172,29 +174,47 @@ def parse_station_amenity_xlsx(
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
     except WORKBOOK_ERRORS as exc:
         raise KricServerError("KRIC public file is not a readable XLSX workbook") from exc
-    title, records, others = None, [], Counter[tuple[str | None, ...]]()
+    title, records, first = None, [], Counter[tuple[str | None, ...]]()
+    others: Counter[tuple[str | None, ...]] | None = Counter()
     try:
         for sheet in workbook.worksheets:
             rows = _bounded_rows(sheet, max_rows, max_columns)
-            headers = _find_headers(rows)
+            if title is not None:
+                # 자료는 이미 읽었다. 뒤 시트를 읽지 못하면 비교만 포기한다.
+                try:
+                    headers, _ = _find_headers(rows)
+                    extra = Counter(map(_row_key, _records(headers, rows))) - first if headers else Counter()
+                except KricServerError:
+                    others = None
+                else:
+                    # 같은 행을 담은 복사본 시트가 여럿일 수 있어 더하지 않고 시트마다의 최댓값을 쓴다.
+                    others = others if others is None else others | extra
+                continue
+            headers, code_row = _find_headers(rows)
             if headers is None:
                 continue
-            if title is not None:
-                others.update(_row_key(record) for record in _records(headers, rows))
-                continue
-            # 같은 제목이 표시값과 코드에 두 번 쓰인 열은 둘 다 있어야 한다. 앞의 것만 사라지면 코드를 표시값으로 읽게 된다.
-            columns = {name: (column,) for name, column in dataset.columns.items()}
-            columns |= {f"{name}#2": (f"{column}#2",) for name, column in dataset.columns.items() if column in _REPEATED_TITLES[dataset_id]}
-            check_schema_drift(
-                headers, SourceFields(columns),
-                endpoint=f"KRIC dataset {dataset_id} XLSX", mode=mode)
-            title, records = sheet.title, list(_records(headers, rows))
+            body = list(rows)
+            _check_columns(dataset, headers, code_row or next((row for row in body[:1] if _CODE_ROW_MARK in row), ()), mode)
+            title, records = sheet.title, list(_records(headers, body))
+            first = Counter(map(_row_key, records))
     finally:
         workbook.close()
     if title is None:
         raise KricServerError(f"KRIC dataset {dataset_id} workbook has no sheet with the station amenity header")
-    others.subtract(_row_key(record) for record in records)
-    return _amenity_file(dataset, title, records, sum(count for count in others.values() if count > 0))
+    return _amenity_file(dataset, title, records, None if others is None else sum(others.values()))
+
+
+def _check_columns(dataset: StationAmenityDataset, headers: tuple[str, ...], code_row: tuple[str | None, ...],
+                   mode: SchemaDriftMode) -> None:
+    """읽을 열이 모두 있는지 본다. 제목이 겹친 열은 둘 다 있고 순서도 그대로여야 한다."""
+    columns = {name: (column,) for name, column in dataset.columns.items()}
+    present = list(headers)
+    if repeated := _REPEATED_TITLES.get(dataset.dataset_id):
+        title, code, coded = repeated
+        columns |= {f"{name}#2": (f"{title}#2",) for name, column in dataset.columns.items() if column == title}
+        if any(value == code and header != coded for header, value in zip(headers, code_row) if header in (title, f"{title}#2")):
+            present.remove(title)
+    check_schema_drift(present, SourceFields(columns), endpoint=f"KRIC dataset {dataset.dataset_id} XLSX", mode=mode)
 
 
 def _bounded_rows(sheet: Any, max_rows: int, max_columns: int) -> Iterator[tuple[str | None, ...]]:
@@ -221,9 +241,12 @@ def _titles(row: tuple[str | None, ...]) -> list[str]:
     return [re.sub(r"\s", "", value or "") for value in row]
 
 
-def _find_headers(rows: Iterable[tuple[str | None, ...]]) -> tuple[str, ...] | None:
-    """공백을 뺀 제목 줄. 찾은 뒤의 `rows`는 그 다음 줄부터 이어진다."""
+def _find_headers(rows: Iterable[tuple[str | None, ...]]) -> tuple[tuple[str, ...] | None, tuple[str | None, ...]]:
+    """공백을 뺀 제목 줄과 그 위의 영문 코드 줄(없으면 빈 값). 찾은 뒤의 `rows`는 그 다음 줄부터 이어진다."""
+    code_row: tuple[str | None, ...] = ()
     for index, row in enumerate(rows, start=1):
+        if _CODE_ROW_MARK in row:
+            code_row = row
         titles = _titles(row)
         if set(_REQUIRED.values()) <= set(titles):
             seen: dict[str, int] = {}
@@ -232,10 +255,10 @@ def _find_headers(rows: Iterable[tuple[str | None, ...]]) -> tuple[str, ...] | N
                 title = title or f"제목없음{position}"
                 seen[title] = seen.get(title, 0) + 1
                 headers.append(title if seen[title] == 1 else f"{title}#{seen[title]}")
-            return tuple(headers)
+            return tuple(headers), code_row
         if index == _HEADER_SEARCH_ROWS:
             break
-    return None
+    return None, ()
 
 
 def _records(headers: tuple[str, ...], rows: Iterable[tuple[str | None, ...]]) -> Iterator[dict[str, str | None]]:
@@ -250,7 +273,7 @@ def _row_key(record: Mapping[str, str | None]) -> tuple[str | None, ...]:
 
 
 def _amenity_file(dataset: StationAmenityDataset, title: str, records: list[dict[str, str | None]],
-                  rows_only_in_other_sheets: int) -> StationAmenityFile:
+                  rows_only_in_other_sheets: int | None) -> StationAmenityFile:
     amenities = []
     for raw in records:
         # 엑셀 오류 값은 원문(raw)에만 남긴다.

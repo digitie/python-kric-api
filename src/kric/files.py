@@ -10,12 +10,10 @@ from io import BytesIO
 from math import isfinite
 import re
 from typing import Any
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZipFile
 
 import httpx
 from openpyxl import load_workbook
-from openpyxl.utils.exceptions import InvalidFileException
 
 from .exceptions import (
     KricInvalidParameterError,
@@ -29,7 +27,7 @@ from .models import (
 )
 from .station_amenities import parse_station_amenity_xlsx, station_amenity_dataset
 from .storage import RustfsObjectStore, StoredObject
-from ._xlsx import cell_value
+from ._xlsx import WORKBOOK_ERRORS, cell_value
 from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .parse import (
     as_raw_mapping,
@@ -484,7 +482,7 @@ def parse_xlsx_table(
             if sum(member.file_size for member in archive.infolist()) > max_uncompressed_bytes:
                 raise KricServerError("KRIC public-file workbook exceeds max_uncompressed_bytes")
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
-    except (BadZipFile, InvalidFileException, OSError, ParseError, ValueError) as exc:
+    except WORKBOOK_ERRORS as exc:
         raise KricServerError("KRIC public file is not a readable XLSX workbook") from exc
     try:
         if not workbook.worksheets:
@@ -528,8 +526,8 @@ def parse_xlsx_table(
             headers=normalized_headers,
             rows=tuple(records),
         )
-    except ParseError as exc:
-        raise KricServerError("KRIC public-file workbook contains invalid worksheet XML") from exc
+    except WORKBOOK_ERRORS as exc:
+        raise KricServerError(f"KRIC public-file worksheet is not readable: {type(exc).__name__}") from exc
     finally:
         workbook.close()
 

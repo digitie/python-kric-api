@@ -402,8 +402,8 @@ class StationAmenityFile:
     rows_without_station: int = 0
     #: `rows` 가운데 운영기관이 빈 행. 역을 정하기 어렵다.
     rows_without_operator: int = 0
-    #: 읽지 않은 다른 자료 시트에만 있는 행. 0보다 크면 첫 시트에 빠진 자료가 있을 수 있다.
-    rows_only_in_other_sheets: int = 0
+    #: 읽지 않은 다른 자료 시트에만 있는 행(역마다 행 수를 견준다). 0보다 크면 첫 시트에 빠진 자료가 있을 수 있다. 뒤 시트를 읽지 못했으면 None이다.
+    rows_only_in_other_sheets: int | None = 0
 
 
 @dataclass(frozen=True, slots=True)
