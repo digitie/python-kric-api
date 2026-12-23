@@ -16,7 +16,7 @@ async with HumetroClient() as client:
 
 동매역 실제 양방향 조회는 토요일 334행·평일 359행·휴일 320행을 확인했다. 이는 2026-11-01 관측이며 다른 날짜의 고정 기대값이 아니다. WSL 오프라인 247개 통과·live 2개 제외, 전체 커버리지 93.07%, 새 모듈 100%, mypy 오류 0개다. 운영 DB 저장과 UI 수용은 소비자 배포에서 별도 확인한다.
 
-KOMSA 기항지 위치는 `await DataGoKrMaritimeClient(key).get_port_calls(name="인천", province="인천광역시")`로
+KOMSA 기항지 전체는 `get_all_port_calls()` 한 번으로 받는다. 한 곳만 찾을 때는 `await DataGoKrMaritimeClient(key).get_port_calls(name="인천", province="인천광역시")`로
 조회한다. 실제 사용에서는 `async with`로 client를 닫는다. TAGO 코드와 기항지 코드를 혼용하지
 않으며, 일일 호출 예산·캐시는 소비자가 관리한다. 상세 계약은 [구현 계획](docs/implementation-plan.md)을 따른다.
 

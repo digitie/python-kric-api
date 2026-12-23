@@ -91,3 +91,27 @@ async def test_identity_types_are_validated_before_stringification(field, value)
 async def test_missing_or_wrong_success_status_is_not_empty(header):
     with pytest.raises(KricServerError):
         await query({"header": header, "body": {"items": [], "totalCount": 0}})
+
+
+async def every(rows, total=None):
+    calls = []
+    payload = {"response": {"header": {"resultCode": "200"},
+                            "body": {"items": {"item": rows}, "totalCount": len(rows) if total is None else total}}}
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json=payload)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        async with DataGoKrMaritimeClient("test-key", client=http) as client:
+            return await client.get_all_port_calls(), calls
+
+
+async def test_all_port_calls_in_one_unfiltered_request():
+    items, (call,) = await every([ROW, {**ROW, "portcl_cd": "F000", "portcl_nm": "목포", "admdst_ctpv_nm": "전남광주통합특별시"}])
+    assert dict(call.url.params) == {"serviceKey": "test-key", "dataType": "JSON", "pageNo": "1", "numOfRows": "1000"}
+    assert [(item.port_code, item.province_name) for item in items] == [("D000", "인천광역시"), ("F000", "전남광주통합특별시")]
+
+
+@pytest.mark.parametrize(("rows", "total"), [([], 0), ([ROW], 2), ([ROW, ROW], 2)])
+async def test_empty_cut_or_duplicate_full_list_is_an_error(rows, total):
+    with pytest.raises(KricServerError):
+        await every(rows, total)
