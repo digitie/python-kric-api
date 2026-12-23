@@ -206,8 +206,30 @@ async with KricFileClient() as client:
     print(first.rail_operator_code, first.line_code, first.station_code)
 ```
 
+### 역사 편의시설 파일
+
+시설마다 파일이 하나씩 있는 `…현황` 16개(엘리베이터, 에스컬레이터, 휠체어리프트, 무빙워크, 화장실, 수유실, 전동휠체어 충전,
+휴대전화 충전, 고객센터, 교통약자 도우미, 유실물센터, 물품보관함, 무인민원발급기, ATM, 자전거 보관소, 환승주차장)를 읽습니다. 번호는
+`STATION_AMENITY_DATASETS`에 있습니다.
+
+```python
+async with KricFileClient() as client:
+    info = await client.get_dataset_info(dataset_id=941)      # 포털 상세 화면의 수정일
+    toilets, download = await client.get_station_amenities(dataset_id=941)
+```
+
+- 정해진 때에만 수정일을 확인하고 바뀐 파일만 받습니다. 포털은 자동 반복 호출을 자제해 달라고 안내합니다.
+- 파일의 `역 코드`는 Open API의 역 코드와 체계가 달라 `source_station_code`로만 줍니다. 역 연결은 소비 서비스가 정합니다.
+- 파일에 없는 역은 시설이 없다는 뜻이 아니라 자료가 없다는 뜻입니다.
+- `reference_date`는 행마다 다르고 날짜로 읽히지 않으면 `None`입니다(원문은 `reference_date_source`).
+- 읽던 열이 사라지면 `KricSchemaDriftError`이고, 파일이 깨졌거나 역명이 있는 행이 하나도 없으면 `KricServerError`입니다.
+- 파일 상태는 `StationAmenityFile`의 수로 확인합니다: 역명이 빈 행(`rows_without_station`), 운영기관이 빈 행(`rows_without_operator`),
+  읽지 않은 다른 시트에만 있는 행(`rows_only_in_other_sheets`, 뒤 시트를 읽지 못했으면 `None`).
+- `note`에는 담당자 이름이, `phone_number`에는 휴대전화 번호가 섞여 있습니다. 화면이나 공개 API에 그대로 내보내지 않습니다. `note`가
+  "삭제"인 시설도 파일에 남아 있습니다.
+
 다른 XLSX 파일은 `download_dataset()`과 `parse_xlsx_table()`로 먼저 원문 헤더·행을 안전하게
-읽을 수 있습니다. 시설별 typed 모델은 포털의 파일 계약을 실제로 확인한 뒤 추가합니다.
+읽을 수 있습니다.
 다운로드는 기본 10 MiB, XLSX 압축 해제 크기는 64 MiB, 첫 worksheet는 100,000행·256열로
 제한합니다. 숫자 셀의 `0000` 형식과 `\\I000` 같은 이스케이프 접두사 형식은 표시 문자열로
 보존하므로 역 번호의 선행 0·문자 접두사가 사라지지 않습니다.

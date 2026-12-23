@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Mapping
@@ -333,6 +334,76 @@ class KricFileTable:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "rows", tuple(_freeze_raw(row) for row in self.rows))
+
+
+@dataclass(frozen=True, slots=True)
+class KricFileDatasetInfo:
+    """포털의 공개 파일 상세 화면에 적힌 제목과 날짜. 수정일이 그대로면 파일을 다시 받을 필요가 없다."""
+
+    dataset_id: int
+    title: str
+    registered_on: date
+    modified_on: date
+
+
+@dataclass(frozen=True, slots=True)
+class StationAmenity:
+    """역사 편의시설 파일의 한 행.
+
+    표시값은 원문 문자열이다. `source_station_code`는 파일의 역 코드이고 Open API의 역 코드와 체계가 다르다.
+    `reference_date`는 날짜로 읽히지 않으면 None이고 원문은 `reference_date_source`에 남는다.
+    """
+
+    dataset_id: int
+    amenity_code: str
+    operator_name: str | None
+    line_name: str | None
+    station_name: str
+    operator_code: str | None = None
+    line_code: str | None = None
+    source_station_code: str | None = None
+    management_number: str | None = None
+    facility_name: str | None = None
+    kind: str | None = None
+    ground: str | None = None
+    floor: str | None = None
+    exit_number: str | None = None
+    location: str | None = None
+    end_ground: str | None = None
+    end_floor: str | None = None
+    end_location: str | None = None
+    direction: str | None = None
+    gate: str | None = None
+    quantity: str | None = None
+    capacity: str | None = None
+    operating_hours: str | None = None
+    fee: str | None = None
+    phone_number: str | None = None
+    operation_status: str | None = None
+    note: str | None = None
+    reference_date: date | None = None
+    reference_date_source: str | None = None
+    raw: Mapping[str, str | None] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "raw", _freeze_raw(self.raw))
+
+
+@dataclass(frozen=True, slots=True)
+class StationAmenityFile:
+    """시설 파일 하나. 목록에 없는 역은 시설이 없다는 뜻이 아니라 자료가 없다는 뜻이다."""
+
+    dataset_id: int
+    amenity_code: str
+    amenity_name: str
+    worksheet_title: str
+    rows: tuple[StationAmenity, ...]
+    #: 역명이 비어 `rows`에 넣지 못한 행.
+    rows_without_station: int = 0
+    #: `rows` 가운데 운영기관이 빈 행. 역을 정하기 어렵다.
+    rows_without_operator: int = 0
+    #: 읽지 않은 다른 자료 시트에만 있는 행(역마다 행 수를 견준다). 0보다 크면 첫 시트에 빠진 자료가 있을 수 있다. 뒤 시트를 읽지 못했으면 None이다.
+    rows_only_in_other_sheets: int | None = 0
 
 
 @dataclass(frozen=True, slots=True)

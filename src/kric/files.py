@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 import hashlib
+from html import unescape
 from io import BytesIO
 from math import isfinite
 import re
 from typing import Any
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZipFile
 
 import httpx
 from openpyxl import load_workbook
-from openpyxl.utils.exceptions import InvalidFileException
 
 from .exceptions import (
     KricInvalidParameterError,
@@ -21,8 +21,13 @@ from .exceptions import (
     KricRateLimitError,
     KricServerError,
 )
-from .models import FileStationInfo, KricFileDownload, KricFileTable, StationCodeInfo, StationFileFacility
+from .models import (
+    FileStationInfo, KricFileDatasetInfo, KricFileDownload, KricFileTable, StationAmenityFile, StationCodeInfo,
+    StationFileFacility,
+)
+from .station_amenities import parse_station_amenity_xlsx, station_amenity_dataset
 from .storage import RustfsObjectStore, StoredObject
+from ._xlsx import WORKBOOK_ERRORS, cell_value
 from ._drift import SchemaDriftMode, SourceFields, check_schema_drift, validate_schema_drift_mode
 from .parse import (
     as_raw_mapping,
@@ -33,6 +38,8 @@ from .parse import (
 
 FILE_DOWNLOAD_URL = "https://data.kric.go.kr/rips/dataset/download.file"
 KRIC_FILE_HOST = "data.kric.go.kr"
+FILE_DETAIL_URL = "https://data.kric.go.kr/rips/M_01_01/detail.do"
+MAX_DETAIL_BYTES = 1024 * 1024
 NATIONWIDE_STATION_INFO_DATASET_ID = 1294
 STATION_CODE_NOTICE_ID = 17
 STATION_CODE_FILE_ID = 1
@@ -88,7 +95,6 @@ _STATION_CODE_REQUIRED_HEADERS = (
     "STIN_CD",
     "STIN_NM",
 )
-_ZERO_PADDED_NUMBER_FORMAT = re.compile(r"(?P<prefix>(?:\\.)*)(?P<zeros>0+)$")
 
 # dataset 1294의 20260701 원본에서 확인한 자기부상 6행만 보정한다.
 # 기관·노선·역 번호·이름·원시 좌표가 모두 일치해야 하며 raw는 변경하지 않는다.
@@ -190,6 +196,44 @@ class KricFileClient:
             content=bytes(content),
             content_disposition=content_disposition,
             etag=etag,
+        )
+
+    async def get_dataset_info(self, *, dataset_id: int) -> KricFileDatasetInfo:
+        """포털 상세 화면의 제목·등록일·수정일을 읽는다. 수정일이 바뀐 파일만 받을 때 쓴다."""
+        _positive_integer(dataset_id, "dataset_id")
+        try:
+            async with self._client.stream(
+                "GET", FILE_DETAIL_URL, params={"id": str(dataset_id)}, follow_redirects=False,
+            ) as response:
+                if response.status_code == 429:
+                    raise KricRateLimitError("KRIC dataset page request rate limited: HTTP 429")
+                if response.status_code != 200:
+                    raise KricServerError(f"KRIC dataset page request failed: HTTP {response.status_code}")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > MAX_DETAIL_BYTES:
+                        raise KricServerError("KRIC dataset page exceeds the size limit")
+        except httpx.HTTPError as exc:
+            raise KricNetworkError("KRIC dataset page request failed") from exc
+        return parse_dataset_info_html(bytes(content).decode("utf-8", errors="replace"), dataset_id=dataset_id)
+
+    async def get_station_amenities(self, *, dataset_id: int) -> tuple[StationAmenityFile, KricFileDownload]:
+        """역사 편의시설 파일 하나(`STATION_AMENITY_DATASETS`)를 받아 읽는다. 저장할 원문도 함께 준다."""
+        station_amenity_dataset(dataset_id)
+        download = await self.download_dataset(dataset_id=dataset_id)
+        return self.parse_station_amenities(download), download
+
+    def parse_station_amenities(self, download: KricFileDownload) -> StationAmenityFile:
+        """이미 받은 시설 파일을 읽는다. 원문을 먼저 보관하고(`download_dataset_to_rustfs`) 읽을 때 쓴다."""
+        return parse_station_amenity_xlsx(
+            download.content,
+            dataset_id=download.dataset_id,
+            max_compressed_bytes=self.max_download_bytes,
+            max_uncompressed_bytes=self.max_uncompressed_bytes,
+            max_rows=self.max_rows,
+            max_columns=self.max_columns,
+            schema_drift=self.schema_drift,
         )
 
     async def get_nationwide_station_info(self) -> tuple[FileStationInfo, ...]:
@@ -337,6 +381,24 @@ class KricFileClient:
         )
 
 
+def parse_dataset_info_html(html: str, *, dataset_id: int) -> KricFileDatasetInfo:
+    """상세 화면에서 제목과 날짜를 읽는다. 화면이 바뀌어 못 읽으면 "바뀌지 않음"으로 넘기지 않고 예외를 낸다."""
+    heading = re.search(r"<dt>([^<]*)</dt>", html)
+    title = unescape(heading[1]).strip() if heading else ""
+    dates = {}
+    for label in ("등록일", "수정일"):
+        match = re.search(rf"<th[^>]*>\s*{label}\s*</th>\s*<td[^>]*>\s*(\d{{4}}-\d{{2}}-\d{{2}})\s*</td>", html)
+        try:
+            dates[label] = date.fromisoformat(match[1]) if match else None
+        except ValueError:
+            dates[label] = None
+    registered, modified = dates["등록일"], dates["수정일"]
+    if not title or registered is None or modified is None:
+        raise KricServerError(f"KRIC dataset {dataset_id} page has no readable title or dates")
+    return KricFileDatasetInfo(
+        dataset_id=dataset_id, title=title, registered_on=registered, modified_on=modified)
+
+
 def parse_nationwide_station_info_xlsx(
     content: bytes,
     *,
@@ -420,7 +482,7 @@ def parse_xlsx_table(
             if sum(member.file_size for member in archive.infolist()) > max_uncompressed_bytes:
                 raise KricServerError("KRIC public-file workbook exceeds max_uncompressed_bytes")
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
-    except (BadZipFile, InvalidFileException, OSError, ParseError, ValueError) as exc:
+    except WORKBOOK_ERRORS as exc:
         raise KricServerError("KRIC public file is not a readable XLSX workbook") from exc
     try:
         if not workbook.worksheets:
@@ -449,11 +511,11 @@ def parse_xlsx_table(
                 raise KricServerError("KRIC public-file workbook exceeds max_columns")
             if len(cells) > len(normalized_headers):
                 extra = cells[len(normalized_headers):]
-                if any(_cell_value(cell) not in (None, "") for cell in extra):
+                if any(cell_value(cell) not in (None, "") for cell in extra):
                     raise KricServerError("KRIC public-file workbook has a ragged row")
                 cells = cells[:len(normalized_headers)]
             raw_row = {
-                header: _cell_value(cells[idx]) if idx < len(cells) else None
+                header: cell_value(cells[idx]) if idx < len(cells) else None
                 for idx, header in enumerate(normalized_headers)
             }
             if all(value is None or str(value).strip() == "" for value in raw_row.values()):
@@ -464,8 +526,8 @@ def parse_xlsx_table(
             headers=normalized_headers,
             rows=tuple(records),
         )
-    except ParseError as exc:
-        raise KricServerError("KRIC public-file workbook contains invalid worksheet XML") from exc
+    except WORKBOOK_ERRORS as exc:
+        raise KricServerError(f"KRIC public-file worksheet is not readable: {type(exc).__name__}") from exc
     finally:
         workbook.close()
 
@@ -555,26 +617,6 @@ def parse_station_code_row(row: Mapping[str, Any]) -> StationCodeInfo:
 
 def _header_text(value: object) -> str | None:
     return string_or_none(value)
-
-
-def _cell_value(cell: Any) -> object:
-    """0 패딩과 이스케이프된 접두사가 있는 수치 서식을 표시 문자열로 보존한다."""
-    value = cell.value
-    number_format = cell.number_format
-    zero_padded = (
-        _ZERO_PADDED_NUMBER_FORMAT.fullmatch(number_format)
-        if isinstance(number_format, str)
-        else None
-    )
-    if (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and float(value).is_integer()
-        and zero_padded is not None
-    ):
-        prefix = re.sub(r"\\(.)", r"\1", zero_padded.group("prefix"))
-        return f"{prefix}{int(value):0{len(zero_padded.group('zeros'))}d}"
-    return value
 
 
 def _https_url(value: object, name: str) -> str:
