@@ -309,9 +309,24 @@ class DataGoKrMaritimeClient:
         개발계정 안내 한도는 하루 100회다. 재시도·페이지 자동 순회 없이 한 번만
         요청하며, 소비자는 정기 배치에서 캐시하고 동명 기항지를 구분해야 한다.
         """
-        params = _page_params(1, 100)
-        params.update({"portclNm": _required_text(name, "name"),
-                       "admdstCtpvNm": _required_text(province, "province")})
+        return await self._port_calls(100, {"portclNm": _required_text(name, "name"),
+                                            "admdstCtpvNm": _required_text(province, "province")})
+
+    async def get_all_port_calls(self) -> tuple[PortCall, ...]:
+        """전국 기항지를 한 번에 조회한다(2026-12-23 실측 349곳). 다 오지 않았거나 비었거나 코드가 겹치면 오류다.
+
+        이름·시도로 묻는 `get_port_calls`는 행정구역 이름이 바뀌면(전라남도 → 전남광주통합특별시) 오류 없이 0건을 준다.
+        전체를 받아 `port_code`로 찾는 쪽이 안전하고 하루 호출도 1회다.
+        """
+        items = await self._port_calls(1000, {})
+        if not items:
+            raise KricServerError("KOMSA port call list is empty")
+        if len({item.port_code for item in items}) != len(items):
+            raise KricServerError("KOMSA port call list has duplicate codes")
+        return items
+
+    async def _port_calls(self, num_of_rows: int, filters: Mapping[str, str]) -> tuple[PortCall, ...]:
+        params = {**_page_params(1, num_of_rows), **filters}
         payload = await self._get(PORT_CALL_BASE_URL, "get-port-call-info-v2", params, response_type="dataType", strict_status=True)
         rows = _extract_items_or_empty(payload)
         if _total_count(payload) != len(rows):
